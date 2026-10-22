@@ -489,6 +489,25 @@ export default defineSchema({
     .index("type", ["type"])
     .index("purchaseRequestId", ["purchaseRequestId"]),
 
+  // Commissions Xpress : 5% du prix payé pour chaque demande d'achat passée
+  // en option Xpress (paiement confirmé). Une ligne par demande Xpress payée,
+  // créée au moment de la confirmation du paiement (flux « xpress_upgrade » et
+  // « xpress_new », cf. convex/purchaseRequests.ts). Le N° de demande est
+  // dénormalisé : la ligne survit à la suppression de la demande
+  // (piste d'audit financière).
+  xpressCommissions: defineTable({
+    requestId: v.id("purchaseRequests"), // Demande d'achat concernée
+    requestNumber: v.optional(v.number()), // N° de suivi de la demande (dénormalisé)
+    paymentId: v.optional(v.id("payments")), // Paiement Xpress confirmé correspondant
+    paymentAmount: v.number(), // Prix payé pour l'option Xpress (ex : 15 000 XOF)
+    commissionAmount: v.number(), // 5% du prix payé (ex : 750 XOF)
+    currency: v.string(), // Devise du paiement
+    createdAt: v.string(), // Date de confirmation du paiement
+  })
+    .index("requestId", ["requestId"])
+    .index("requestNumber", ["requestNumber"])
+    .index("createdAt", ["createdAt"]),
+
   // Journal d'envoi d'emails (module Resend) — une ligne par tentative d'envoi,
   // quel que soit le résultat (succès, échec API, configuration absente).
   email_log: defineTable({

@@ -45,6 +45,7 @@ export const supplierFlow = {
 
   // Processing option (Normal/Xpress)
   "supplierFlow.processing_xpress_badge": "Xpress · 48-72h",
+  "supplierFlow.processing_normal_badge": "Normal · 1-2 weeks",
   "supplierFlow.processing_label": "Processing",
   "supplierFlow.processing_normal_full": "Normal — free, response within 1 to 2 weeks",
   "supplierFlow.processing_xpress_full": "Xpress — paid, response within 48-72h",

@@ -15,6 +15,13 @@ export const XPRESS_PRICING = {
   description: "Traitement Xpress d'une demande d'achat (48-72h)",
 } as const;
 
+/**
+ * Commission enregistrée pour chaque demande d'achat Xpress payée :
+ * 5% du prix payé, consigné dans la table xpressCommissions
+ * (n° de demande + date) au moment de la confirmation du paiement.
+ */
+export const XPRESS_COMMISSION_RATE = 0.05;
+
 /** Mise en avant « Vitrine » : 50 000 XOF pour 30 jours. */
 export const FEATURED_PRICING = {
   amount: 50_000,

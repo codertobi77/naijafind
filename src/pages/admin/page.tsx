@@ -795,6 +795,12 @@ const pendingCount = adminStats?.pendingSuppliers || 0;
     {},
     { staleTime: 30 * 1000, enabled: isAuthenticated }
   );
+  // Commissions Xpress : 5% du prix de chaque demande d'achat Xpress payée
+  const { data: xpressCommissions } = useConvexQuery(
+    api.purchaseRequests.getXpressCommissions,
+    { limit: 100 },
+    { staleTime: 30 * 1000, enabled: isAuthenticated && activeTab === 'purchaseRequests' }
+  );
   const updatePurchaseRequestStatus = useMutation(api.purchaseRequests.updatePurchaseRequestStatusAdmin);
   const deletePurchaseRequestsAdmin = useMutation(api.purchaseRequests.deletePurchaseRequestsAdmin);
   const sendBulkNotification = useMutation(api.notifications.sendBulkNotification);
@@ -2197,6 +2203,8 @@ const pendingCount = adminStats?.pendingSuppliers || 0;
         const requestIds = requests.map((r) => r._id as Id<"purchaseRequests">);
         const allRequestsSelected =
           requests.length > 0 && requests.every((r) => selectedRequestIds.includes(r._id));
+        // Commissions Xpress : 5% du prix payé de chaque demande Xpress
+        const commissions = (xpressCommissions as any[]) || [];
         return (
           <div className="space-y-6">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -2211,7 +2219,7 @@ const pendingCount = adminStats?.pendingSuppliers || 0;
             </div>
 
             {/* Stats */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
               <StatCard
                 label="Total"
                 value={purchaseRequestStats?.total || 0}
@@ -2254,6 +2262,20 @@ const pendingCount = adminStats?.pendingSuppliers || 0;
                 iconColor="text-orange-600"
                 iconBg="bg-orange-100"
               />
+              <StatCard
+                label="Xpress (payés)"
+                value={purchaseRequestStats?.xpressCount || 0}
+                icon="ri-flashlight-line"
+                iconColor="text-amber-600"
+                iconBg="bg-amber-100"
+              />
+              <StatCard
+                label="Commissions Xpress (5%)"
+                value={`${(purchaseRequestStats?.xpressCommissionTotal || 0).toLocaleString('fr-FR')} XOF`}
+                icon="ri-money-dollar-circle-line"
+                iconColor="text-green-600"
+                iconBg="bg-green-100"
+              />
             </div>
 
             {/* Purchase Requests Table */}
@@ -2288,12 +2310,14 @@ const pendingCount = adminStats?.pendingSuppliers || 0;
                           aria-label="Tout sélectionner"
                         />
                       </th>
+                      <th className="text-left px-2 py-3 font-semibold text-gray-600">N°</th>
                       <th className="text-left px-2 py-3 font-semibold text-gray-600">Date</th>
                       <th className="text-left px-2 py-3 font-semibold text-gray-600">Description</th>
                       <th className="text-left px-2 py-3 font-semibold text-gray-600">Quantité</th>
                       <th className="text-left px-2 py-3 font-semibold text-gray-600">Budget</th>
                       <th className="text-left px-2 py-3 font-semibold text-gray-600">WhatsApp</th>
                       <th className="text-left px-2 py-3 font-semibold text-gray-600">Statut</th>
+                      <th className="text-left px-2 py-3 font-semibold text-gray-600">Option</th>
                       <th className="text-left px-2 py-3 font-semibold text-gray-600">Pièce jointe</th>
                       <th className="text-left px-2 py-3 font-semibold text-gray-600">Actions</th>
                     </tr>
@@ -2313,6 +2337,9 @@ const pendingCount = adminStats?.pendingSuppliers || 0;
                               className="w-4 h-4 rounded border-gray-300 text-green-600 focus:ring-green-500"
                               aria-label="Sélectionner la demande"
                             />
+                          </td>
+                          <td className="px-2 py-3 whitespace-nowrap">
+                            {request.requestNumber != null ? `N° ${request.requestNumber}` : '—'}
                           </td>
                           <td className="px-2 py-3">
                             {new Date(request.createdAt).toLocaleDateString('fr-FR')}
@@ -2349,6 +2376,24 @@ const pendingCount = adminStats?.pendingSuppliers || 0;
                                request.status === 'quoted' ? 'Devis reçu' :
                                request.status === 'completed' ? 'Terminé' :
                                request.status}
+                            </span>
+                          </td>
+                          <td className="px-2 py-3">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                                request.processingOption === 'xpress'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-gray-100 text-gray-600'
+                              }`}
+                            >
+                              <i
+                                className={
+                                  request.processingOption === 'xpress'
+                                    ? 'ri-flashlight-line'
+                                    : 'ri-time-line'
+                                }
+                              />
+                              {request.processingOption === 'xpress' ? 'Xpress · 48-72h' : 'Normal'}
                             </span>
                           </td>
                           <td className="px-2 py-3">
@@ -2392,8 +2437,62 @@ const pendingCount = adminStats?.pendingSuppliers || 0;
                       ))
                     ) : (
                       <tr>
-                        <td colSpan={9} className="text-center text-gray-400 p-4">
+                        <td colSpan={11} className="text-center text-gray-400 p-4">
                           Aucune demande d'achat
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Commissions Xpress : 5% du prix de chaque demande Xpress payée */}
+            <div className="bg-white rounded-lg border p-6">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between mb-4">
+                <h3 className="font-semibold">Commissions Xpress (5%)</h3>
+                <span className="text-xs text-gray-500">
+                  5% du prix enregistrés pour chaque demande d'achat Xpress payée
+                  {commissions.length > 0 &&
+                    ` — Total : ${commissions
+                      .reduce((sum: number, c) => sum + (c.commissionAmount ?? 0), 0)
+                      .toLocaleString('fr-FR')} XOF`}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="min-w-full text-sm">
+                  <thead>
+                    <tr className="border-b">
+                      <th className="text-left px-2 py-3 font-semibold text-gray-600">N° demande</th>
+                      <th className="text-left px-2 py-3 font-semibold text-gray-600">Date</th>
+                      <th className="text-left px-2 py-3 font-semibold text-gray-600">Prix payé</th>
+                      <th className="text-left px-2 py-3 font-semibold text-gray-600">Commission (5%)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {commissions.length > 0 ? (
+                      commissions.map((commission) => (
+                        <tr key={commission._id} className="border-b hover:bg-gray-50">
+                          <td className="px-2 py-3 font-medium whitespace-nowrap">
+                            {commission.requestNumber != null
+                              ? `N° ${commission.requestNumber}`
+                              : '—'}
+                          </td>
+                          <td className="px-2 py-3 whitespace-nowrap">
+                            {new Date(commission.createdAt).toLocaleDateString('fr-FR')}
+                          </td>
+                          <td className="px-2 py-3 whitespace-nowrap">
+                            {commission.paymentAmount.toLocaleString('fr-FR')} {commission.currency}
+                          </td>
+                          <td className="px-2 py-3 font-semibold text-green-700 whitespace-nowrap">
+                            {commission.commissionAmount.toLocaleString('fr-FR')} {commission.currency}
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={4} className="text-center text-gray-400 p-4">
+                          Aucune commission Xpress enregistrée pour le moment
                         </td>
                       </tr>
                     )}

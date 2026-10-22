@@ -5,6 +5,7 @@ import { internal } from "./_generated/api";
 // (module paiements) — casse la boucle d'inférence TS7022/TS2589.
 import type { Doc, Id } from "./_generated/dataModel";
 import { isNotifiableUserId } from "./notificationUtils";
+import { XPRESS_PRICING, XPRESS_COMMISSION_RATE } from "./pricing";
 
 /**
  * Internal: Create purchase request (called from action)
@@ -105,9 +106,19 @@ export const _getRequestById = internalQuery({
 /**
  * Internal: Passer une demande en Xpress après paiement confirmé (Moneroo).
  * Idempotent : sans effet si la demande est déjà en Xpress.
+ *
+ * Enregistre aussi la commission (5% du prix payé) dans la table
+ * xpressCommissions, avec le n° de demande et la date — dans la MÊME
+ * transaction que le passage en Xpress (tout ou rien). L'idempotence de
+ * cette mutation (garde alreadyXpress) couvre les double appels
+ * webhook + page de retour : une seule ligne de commission par demande.
  */
 export const _markRequestAsXpress = internalMutation({
-  args: { requestId: v.id("purchaseRequests") },
+  args: {
+    requestId: v.id("purchaseRequests"),
+    // Paiement confirmé correspondant : source du montant de la commission.
+    paymentId: v.optional(v.id("payments")),
+  },
   handler: async (
     ctx,
     args
@@ -132,6 +143,29 @@ export const _markRequestAsXpress = internalMutation({
       processingOption: "xpress",
       expectedResponseAt,
       updatedAt: now,
+    });
+
+    // Commission : 5% du prix payé pour l'option Xpress. Montant lu depuis
+    // le paiement confirmé (source de vérité), repli sur le tarif courant
+    // si le paiement n'est pas fourni/lisible. Annotations explicites :
+    // XPRESS_PRICING est `as const` (types littéraux 15000/"XOF").
+    let paymentAmount: number = XPRESS_PRICING.amount;
+    let currency: string = XPRESS_PRICING.currency;
+    if (args.paymentId) {
+      const payment = await ctx.db.get(args.paymentId);
+      if (payment) {
+        paymentAmount = payment.amount;
+        currency = payment.currency;
+      }
+    }
+    await ctx.db.insert("xpressCommissions", {
+      requestId: args.requestId,
+      requestNumber: request.requestNumber,
+      paymentId: args.paymentId,
+      paymentAmount,
+      commissionAmount: paymentAmount * XPRESS_COMMISSION_RATE,
+      currency,
+      createdAt: now,
     });
 
     // Notifier le propriétaire (comptes authentifiés uniquement —
@@ -285,6 +319,23 @@ export const _createRequestFromXpressPayment = internalMutation({
       purchaseRequestId: requestId,
       updatedAt: now,
     });
+
+    // Commission : 5% du prix payé, enregistrée uniquement pour le flux
+    // payé (processingOption 'xpress' — le fallback 'normal' d'un paiement
+    // annulé/échoué ne génère aucune commission). Même transaction que la
+    // création de la demande : insert demande + lien paiement + commission
+    // insécables, et la garde already_linked ci-dessus empêche tout doublon.
+    if (processingOption === "xpress") {
+      await ctx.db.insert("xpressCommissions", {
+        requestId,
+        requestNumber,
+        paymentId: payment._id,
+        paymentAmount: payment.amount,
+        commissionAmount: payment.amount * XPRESS_COMMISSION_RATE,
+        currency: payment.currency,
+        createdAt: now,
+      });
+    }
 
     return {
       success: true,
@@ -661,6 +712,66 @@ export const getAllPurchaseRequests = query({
   },
 });
 
+/** Miroir plat d'une ligne de commission Xpress (cf. supplierFlow.ts). */
+export type XpressCommissionRow = {
+  _id: Id<"xpressCommissions">;
+  requestId: Id<"purchaseRequests">;
+  requestNumber: number | undefined; // N° de suivi de la demande (dénormalisé)
+  paymentId: Id<"payments"> | undefined;
+  paymentAmount: number; // Prix payé pour l'option Xpress
+  commissionAmount: number; // 5% du prix payé
+  currency: string;
+  createdAt: string; // Date de confirmation du paiement
+};
+
+/**
+ * Commissions Xpress (admin only) : 5% du prix payé pour chaque demande
+ * d'achat passée en option Xpress avec paiement confirmé — les plus
+ * récentes d'abord (les dates ISO se trient lexicographiquement).
+ */
+export const getXpressCommissions = query({
+  args: {
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<XpressCommissionRow[]> => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) {
+      throw new Error("Non autorisé");
+    }
+
+    // Check if user is admin
+    const user = await ctx.db
+      .query("users")
+      .withIndex("email", (q) => q.eq("email", identity.email))
+      .first();
+
+    if (!user?.is_admin) {
+      throw new Error("Accès refusé. Admin uniquement.");
+    }
+
+    const limit = Math.min(Math.max(args.limit ?? 100, 1), 500);
+
+    const commissions = await ctx.db
+      .query("xpressCommissions")
+      .withIndex("createdAt")
+      .order("desc")
+      .take(limit);
+
+    return commissions.map(
+      (commission): XpressCommissionRow => ({
+        _id: commission._id,
+        requestId: commission.requestId,
+        requestNumber: commission.requestNumber,
+        paymentId: commission.paymentId,
+        paymentAmount: commission.paymentAmount,
+        commissionAmount: commission.commissionAmount,
+        currency: commission.currency,
+        createdAt: commission.createdAt,
+      })
+    );
+  },
+});
+
 /**
  * Get purchase request statistics (admin only)
  */
@@ -701,6 +812,20 @@ export const getPurchaseRequestStats = query({
       .query("purchaseRequests")
       .withIndex("createdAt", (q) => q.gte("createdAt", today))
       .take(10000)).length;
+
+    // Demandes Xpress payées + commissions cumulées (5% du prix payé) :
+    // la table xpressCommissions est la source de vérité (une ligne par
+    // demande Xpress avec paiement confirmé). Comptage borné comme les
+    // autres compteurs.
+    const commissions = await ctx.db
+      .query("xpressCommissions")
+      .withIndex("createdAt")
+      .take(10000);
+    const xpressCount = commissions.length;
+    const xpressCommissionTotal = commissions.reduce(
+      (sum, commission) => sum + commission.commissionAmount,
+      0
+    );
     
     return {
       total: pending + contacted + quoted + completed + cancelled,
@@ -710,6 +835,8 @@ export const getPurchaseRequestStats = query({
       completed,
       cancelled,
       todayRequests,
+      xpressCount,
+      xpressCommissionTotal,
     };
   },
 });

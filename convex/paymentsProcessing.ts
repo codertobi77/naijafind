@@ -140,11 +140,16 @@ async function fulfillSuccessfulPayment(
 
     case "xpress_upgrade": {
       // Passer la demande en Xpress (notification gérée en interne,
-      // uniquement pour les propriétaires authentifiés)
+      // uniquement pour les propriétaires authentifiés) et enregistrer la
+      // commission (5% du prix payé) — le paiement confirmé est transmis
+      // comme source du montant.
       if (!payment.purchaseRequestId) break;
       await ctx.runMutation(
         internal.purchaseRequests._markRequestAsXpress,
-        { requestId: payment.purchaseRequestId }
+        {
+          requestId: payment.purchaseRequestId,
+          paymentId: payment._id,
+        }
       );
 
       // Reçu email pour les invités (Xpress payé sans compte) : ils n'ont
