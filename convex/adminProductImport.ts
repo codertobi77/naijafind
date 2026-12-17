@@ -1,4 +1,4 @@
-import { internalMutation, internalQuery, mutation, query, action } from "./_generated/server";
+import { internalMutation, internalQuery, internalAction, mutation, query, action } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -596,7 +596,7 @@ export const bulkImportFromCLI = internalMutation({
 /**
  * Action: Wrapper for CLI bulk import (calls internal mutation)
  */
-export const importFromCLI = action({
+export const importFromCLI = internalAction({
   args: {
     products: v.array(v.object({
       name: v.string(),
@@ -684,7 +684,7 @@ export const _deleteProductsBatch = internalMutation({
  * WARNING: Destructive operation - use with caution!
  * Also clears related productSupplierCandidates
  */
-export const clearAllProductsCLI = action({
+export const clearAllProductsCLI = internalAction({
   args: {
     confirm: v.optional(v.string()), // Must be "DELETE_ALL" to confirm
   },

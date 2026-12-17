@@ -1,6 +1,21 @@
 import { v } from "convex/values";
 import { query, mutation } from "./_generated/server";
 
+// SÉCURITÉ (P0) : les mutations de bannières exigent un compte admin réel
+// (auparavant publiques : n'importe qui pouvait défigurer les bannières/liens).
+async function requireAdmin(ctx: any) {
+  const identity = await ctx.auth.getUserIdentity();
+  if (!identity) throw new Error("Non autorisé");
+  const user = await ctx.db
+    .query("users")
+    .withIndex("email", (q: any) => q.eq("email", identity.email))
+    .first();
+  if (!user || (!user.is_admin && user.user_type !== "admin")) {
+    throw new Error("Accès refusé. Seuls les administrateurs peuvent effectuer cette action.");
+  }
+  return user;
+}
+
 // Get all ad banners
 export const getAllBanners = query({
   args: {},
@@ -38,6 +53,7 @@ export const addBanner = mutation({
     end_date: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    await requireAdmin(ctx);
     const now = new Date().toISOString();
     const bannerId = await ctx.db.insert("ad_banners", {
       ...args,
@@ -62,6 +78,7 @@ export const updateBanner = mutation({
     end_date: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    await requireAdmin(ctx);
     const { id, ...updates } = args;
     const banner = await ctx.db.get(id);
     if (!banner) {
@@ -79,6 +96,7 @@ export const updateBanner = mutation({
 export const deleteBanner = mutation({
   args: { id: v.id("ad_banners") },
   handler: async (ctx, args) => {
+    await requireAdmin(ctx);
     const banner = await ctx.db.get(args.id);
     if (!banner) {
       throw new Error("Banner not found");
@@ -92,6 +110,7 @@ export const deleteBanner = mutation({
 export const toggleBannerStatus = mutation({
   args: { id: v.id("ad_banners"), is_active: v.boolean() },
   handler: async (ctx, args) => {
+    await requireAdmin(ctx);
     const banner = await ctx.db.get(args.id);
     if (!banner) {
       throw new Error("Banner not found");

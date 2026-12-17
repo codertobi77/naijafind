@@ -331,6 +331,22 @@ export const getPurchaseRequestDetail = query({
       })
     );
 
+    // SÉCURITÉ (P0) : la demande complète (WhatsApp, contacts) n'est visible
+    // que par l'acheteur propriétaire, un fournisseur ayant devisé dessus,
+    // ou un admin. (Auparavant : tout utilisateur authentifié.)
+    let isAdminCaller = false;
+    if (!isOwner) {
+      const hasOwnQuote = enriched.some((entry) => entry.ownedByMe);
+      if (!hasOwnQuote) {
+        const callerUser = await ctx.db
+          .query("users")
+          .withIndex("email", (q) => q.eq("email", identity.email ?? ""))
+          .first();
+        isAdminCaller = !!(callerUser?.is_admin || callerUser?.user_type === "admin");
+        if (!isAdminCaller) throw new Error("Non autorisé");
+      }
+    }
+
     // Tri par date décroissante (les dates ISO se trient lexicographiquement).
     const visibleQuotes: PublicQuote[] = enriched
       .sort((a, b) =>
@@ -340,7 +356,7 @@ export const getPurchaseRequestDetail = query({
             ? -1
             : 0
       )
-      .filter((entry) => isOwner || entry.ownedByMe)
+      .filter((entry) => isOwner || entry.ownedByMe || isAdminCaller)
       .map(
         (entry): PublicQuote => ({
           _id: entry.quote._id,

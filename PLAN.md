@@ -1,0 +1,112 @@
+# PLAN — Suji / NaijaFind : inventaire qualité/sécurité et plan d'action
+
+> Document de travail créé le 2026-12-16 à partir de l'audit exhaustif de la codebase
+> (backend `convex/` 52 fichiers / 21 123 lignes / 316 handlers, frontend `src/`
+> ~36 000 lignes, infra/tests/scripts/docs). Toutes les preuves sont au format
+> `fichier:ligne`. Vérifié par exécution : `bun run build` ✅, `bun run test:run`
+> ✅ 45/45, `bunx tsc --noEmit` ❌ **667 erreurs**, santé Gortex 65/100 (grade C).
+
+## 1. État des lieux (synthèse)
+
+- **Bien** : module paiements Moneroo (prix 100 % serveur, webhook HMAC corps brut
+  fail-closed, re-vérification statut, idempotence transactionnelle, sweep cron),
+  helpers admin du cœur métier, vrais `internal*` du chemin critique, `escapeHtml`
+  backend systématique sur les emails, lazy routing, i18n EN/FR, 0 secret committé,
+  0 TODO/FIXME, Zod testé sur le contact.
+- **Partiel** : performance (90 `.collect()`, 7 `.paginate()`, 0 `searchIndex`),
+  validation/unicité applicative sans bornes, rate-limit branché paiements seulement,
+  god components frontend (admin 4 310 l., dashboard 2 407 l.), triple système de
+  data-fetching, a11y uploads/modales, CSP/HSTS absents, docs contradictoires.
+- **Mal** : couche legacy/CLI/migration **publique sans authentification**
+  (escalade de privilège, wipe de tables, Xpress gratuit), IDOR PII, XSS stockée
+  Mapbox, 0 `Suspense`/ErrorBoundary, code mort massif (stats ×3 dont table fantôme,
+  VirtualTable, SkeletonLoader, service-worker jamais enregistré), CI sans garde-fou,
+  4 déploiements contradictoires, `tsc` rouge (667 erreurs dont `ctx.db`
+  en *action* = crash runtime).
+
+## 2. P0 — Sécurité critique et correctifs bloquants
+
+### P0.1 Routes HTTP publiques sans authentification
+- [ ] `POST /admin/create` promeut n'importe quel email en admin — `convex/http.ts:77-155`, `convex/admin.ts:26-73`
+- [ ] `GET/POST /init`, `POST /categories/init` (commentée « admin only », aucun contrôle), `POST /suppliers/migrate-booleans` — `convex/http.ts:9-270`
+- [ ] Décision : supprimer les routes, ou les protéger par un secret bootstrap (`BOOTSTRAP_SECRET`, fail-closed si absent) + mettre à jour les scripts appelants (`scripts/create-admin.js`, `scripts/init-categories.js`)
+
+### P0.2 Escalade de privilège `users.ensureUser`
+- [ ] Interdire `user_type:'admin'` et `is_admin` pilotés par le client ; email = identité uniquement (`args.email || identity.email` → identité seule) ; rôle forcé serveur — `convex/users.ts:14-53,256-267`
+
+### P0.3 Couche migration/CLI publique → internal*
+- [ ] `migration.ts` : `bulkImport` / `clearTable` / `getTableStats` en `internalMutation`/`internalQuery` (ou suppression) — `convex/migration.ts:8-141`
+- [ ] `adminProductImport.importFromCLI` / `clearAllProductsCLI` en `internalAction` — `convex/adminProductImport.ts:599,687`
+- [ ] `productMigration.*CLI` (×5) + `removeTranslationsField` en `internal*` — `convex/productMigration.ts:186,568,671,862,1091,1218`
+- [ ] `suppliers.removeDuplicateSuppliers` destructive sans garde → `internalAction` ou garde admin réelle — `convex/suppliers.ts:1862`
+- [ ] `init.initCategories` (mutation publique) et `init.getCategoryStats` (mutation au lieu de query) → `internal*` — `convex/init.ts:205-218`
+
+### P0.4 « Internes » publics → vrais internal*
+- [ ] `purchaseRequests._createPurchaseRequest` (Xpress gratuit, `userId` usurpable), `_createNotification` — `convex/purchaseRequests.ts:13,69`
+- [ ] `supplierSearches._insertSearch` — `convex/supplierSearches.ts:36`
+- [ ] `rateLimit.checkRateLimitInternal` / `recordAttemptInternal` (+ geler `recordAttempt`/`cleanupOldAttempts` publics) — `convex/rateLimit.ts:45-150`
+- [ ] `statsOptimized._adminStatsInternal` / `_getCategoryStatsInternal` + action publique `calculateGlobalStatsAction` — `convex/statsOptimized.ts:38-50,326-357`
+- [ ] `adBanners` : garde admin sur les 4 mutations — `convex/adBanners.ts:29-105`
+- [ ]chercher tout appelant frontend de ces fonctions avant conversion (sinon casser l'UI)
+
+### P0.5 IDOR / fuites PII
+- [ ] `quoteRequests.getQuoteRequest` / `getBuyerQuoteRequests` : auth + ownership (acheteur par email d'identité, fournisseur impliqué, ou admin) — `convex/quoteRequests.ts:317,365`
+- [ ] `messages.getMessageReplies` / `markMessageAsRead` / `replyToMessage` : contrôle d'appartenance au fil — `convex/messages.ts:76-168`
+- [ ] `purchaseRequests.getPurchaseRequestById` : acheteur propriétaire ou fournisseur notifié/impliqué ou admin — `convex/purchaseRequests.ts:514`
+- [ ] `supplierFlow.getPurchaseRequestDetail` : même filtre que ci-dessus — `convex/supplierFlow.ts:294`
+- [ ] `verification.getVerificationStatus` : propriétaire ou admin — `convex/verification.ts:207`
+- [ ] `createPurchaseRequest` : forcer `processingOption:'normal'` sauf paiement Xpress vérifié lié — `convex/purchaseRequests.ts:362,400`
+
+### P0.6 Frontend
+- [ ] Échapper les popups Mapbox `setHTML()` (helper `escapeHtml` frontend) — `src/pages/search/page.tsx:268,518,799`, `src/pages/supplier/page.tsx:271`, vérifier `contact/page.tsx:81`
+- [ ] Ajouter `Suspense` + ErrorBoundary racine (27 routes lazy sans filet = écran blanc) — `src/router/index.ts`, `src/main.tsx`
+
+### P0.7 Infra bloquante
+- [ ] `public/manifest.json:8` invalide (`":="`) + lier le manifest dans `index.html`, retirer les screenshots inexistants
+- [ ] Healthcheck Docker : `curl` absent de `nginx:alpine` → `wget` — `Dockerfile:65-66`, `docker-compose.yml:18`
+- [ ] CI : ajouter un job gaté `test:run` (et `tsc` dès que le compteur repasse à 0) avant le build/push Docker — `.github/workflows/docker-ghcr.yml`
+
+## 3. P1 — Robustesse et performance
+
+- [ ] Bugs runtime : `ctx.db` en *action* (`productTranslation.ts:107,190`, `productSourcing.ts:563`, `quoteRequests.ts:550`, `searchNative.ts:597`), `ctx.runAction` en mutation (`reviews.ts:69`), cursor inutilisé (`searchNative.ts:69`), compteurs tronqués dashboard
+- [ ] Stats : une seule implémentation (supprimer `stats.ts`/`statsCron.ts` morts, table fantôme `schema.ts:306`), réactiver ou supprimer les crons commentés (`crons.ts:52-101`)
+- [ ] Recherche : une implémentation au lieu de 5, ajouter des `searchIndex`, supprimer les `collect()`/`take(10000)` silencieux (comptages faux)
+- [ ] Validation : bornes de longueur/prix, statuts en unions littérales, FK en `v.id()` cohérentes, unicités robustes (`requestNumber` race)
+- [ ] Rate-limit interne branché sur contact/newsletter/traduction ; jeton de désinscription newsletter ; purge schedulée de `rate_limit_attempts`
+- [ ] Reviews : garde sur l'auteur (pas le fournisseur), anti auto-avis ; remboursement Moneroo révoquant vitrine/abonnement ; comparaison HMAC à temps constant (`http.ts:345`)
+- [ ] `claimSupplier` : preuve d'email réelle, cohérence `userId` (`_id` vs `tokenIdentifier`)
+- [ ] Bulk admin bornés (`deletePurchaseRequestsAdmin`, `sendBulkNotification`)
+- [ ] Déploiement unique : aligner/supprimer Netlify (`dist`), PM2 (`dist`), `nginx.conf` (`suji.com`) sur Docker/`out/` ; CSP + HSTS nginx (+ héritage `location`) ; `USER` non-root ; pinner les images
+
+## 4. P2 — Qualité et dette
+
+- [ ] Extraire les god components (admin/dashboard/search/supplier), dédupliquer uploads ×4 et hooks recherche
+- [ ] Unifier le data-fetching (Convex réactif **ou** React Query, pas les deux) ; brancher `VirtualTable`/`SkeletonLoader` ou les supprimer ; `service-worker` enregistré correctement ou supprimé
+- [ ] A11y : `htmlFor`, `role="dialog"`/focus-trap, `aria-label` boutons icône, zones de drop focusables, contrastes
+- [ ] Perf : `sourcemap:false`, lazy images généralisé, retirer hotlinks `readdy.ai`, code-split `recharts`/`xlsx` déjà dynamique à conserver
+- [ ] Hygiène repo : trancher Bun (`bun.lock`) vs npm (`package-lock.json`), `.env.example`, `engines`/`.nvmrc`, retirer `scripts/Hotels Lagos.xlsx` de git, ajouter `out`/`*.jsonl` au `.dockerignore`, nettoyer les 11+ scripts orphelins et les commandes fantômes des docs, créer un `README.md`
+- [ ] ESLint : créer une config effective + script `lint`, ou retirer les dépendances mortes
+
+## 5. Suivi d'exécution P0
+
+| Item | Statut | Détail |
+|---|---|---|
+| P0.1 Routes HTTP init/admin | ✅ Fait | Garde `BOOTSTRAP_SECRET` fail-closed sur `/init` (GET+POST), `/admin/create`, `/categories/init`, `/suppliers/migrate-booleans` (`convex/http.ts`) ; scripts `create-admin.js`/`init-categories.js` envoient `x-bootstrap-secret`. **Action équipe : `convex env set BOOTSTRAP_SECRET …` + même valeur dans `.env.local`, sinon les routes répondent 401 (voulu).** |
+| P0.2 `ensureUser` | ✅ Fait | Email = identité Clerk uniquement ; rôles client limités à `user/buyer/supplier` ; `is_admin` jamais piloté par le client, jamais rétrogradé (`convex/users.ts`) |
+| P0.3 Migration/CLI → internal* | ✅ Fait | `migration.ts` (3), `productMigration.*CLI` (5) + `removeTranslationsField`, `adminProductImport.*CLI` (2), `suppliers.removeDuplicateSuppliers`, `init.getCategoryStats` → `internal*`. `initCategories` reste publique mais gardée admin (utilisée par l'UI admin). `dedup-suppliers.js` réécrit via `convex run` |
+| P0.4 Faux internes → internal* | ✅ Fait* | `_createPurchaseRequest`, `_createNotification`, `_insertSearch`, `checkRateLimitInternal`, `recordAttemptInternal`, `enforceRateLimit`, `cleanupOldAttempts`, `_getCategoryStatsInternal`, `_adminStatsInternal`, `calculateGlobalStatsAction` → vrais `internal*` ; garde admin sur `adBanners.*`. *Résidu assumé : `rateLimit.checkRateLimit`/`recordAttempt` restent publics car utilisés par la page contact — à migrer en P1 (action interne côté serveur) |
+| P0.5 IDOR | ✅ Fait | `quoteRequests.getQuoteRequest/getBuyerQuoteRequests`, `messages.*` (3), `purchaseRequests.getPurchaseRequestById`, `supplierFlow.getPurchaseRequestDetail`, `verification.getVerificationStatus` : ownership vérifié ; `createPurchaseRequest` force `processingOption:'normal'` (Xpress = paiement vérifié uniquement) |
+| P0.6 XSS Mapbox + Suspense/ErrorBoundary | ✅ Fait | `src/lib/escapeHtml.ts` appliqué aux 4 popups `setHTML()` + `categoryIcon` ; `ErrorBoundary` + `Suspense` racine (`src/router/index.tsx`, renommé depuis `.ts`) |
+| P0.7 Manifest + healthcheck + CI | ✅ Fait* | `manifest.json` réparé (JSON valide, screenshots inexistants retirés) + lié dans `index.html` ; healthcheck `curl`→`wget` (Dockerfile + compose) ; job CI `verify` (tests bloquants) gatant le build Docker. *Typecheck CI en `continue-on-error` tant que `tsc` ≠ 0 (voir ci-dessous) |
+| Vérification finale | ✅ Fait | `bun run build` ✅ · `bun run test:run` 45/45 ✅ · `tsc --incremental false` : **667 → 664 erreurs** (aucune nouvelle ; le reste est pré-existant = P1) · syntaxe scripts ✅ · manifest/YAML valides ✅ · `convex codegen` ✅ (a poussé les fonctions sur le déploiement **dev**, pas `--prod`) |
+
+### Résidus P0 connus (hors périmètre de ce lot, voir P1)
+
+- `claimSupplier` (preuve d'email jetée), table `stats` fantôme + `statsCron` mort,
+  `ctx.db` en *action* (`productTranslation`, `productSourcing`, `quoteRequests`
+  stats…), `reviews.createReview` `runAction` en mutation : inchangés, en P1.
+- Les actions CLI converties en `internalAction` supposent que `convex run`
+  (crédentiels admin du déploiement) les invoque — à confirmer au premier usage
+  ops (`bun run dedup:suppliers`, `bun run migrate:products`).
+- `convex codegen` a déployé les changements sur l'environnement dev lié à
+  `.env.local` ; la mise en production suit le flux habituel (`convex deploy --prod`).

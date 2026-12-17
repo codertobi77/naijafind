@@ -1,4 +1,4 @@
-import { query, mutation, action, internalQuery } from "./_generated/server";
+import { query, mutation, action, internalQuery, internalAction } from "./_generated/server";
 import { v } from "convex/values";
 import type { PaginationResult } from "convex/server";
 import { internal } from "./_generated/api";
@@ -1859,7 +1859,7 @@ export const rejectClaim = mutation({
  * (même nom d'entreprise, différents emails ou contacts)
  * Garde le supplier le plus complet (verified, avec plus de données)
  */
-export const removeDuplicateSuppliers = action({
+export const removeDuplicateSuppliers = internalAction({
   args: {
     dryRun: v.optional(v.boolean()), // Si true, ne supprime pas réellement, retourne juste les stats
   },

@@ -1,4 +1,4 @@
-import { query, mutation, action } from "./_generated/server";
+import { query, mutation, internalQuery, internalMutation, internalAction } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 
@@ -56,7 +56,7 @@ export const recordAttempt = mutation({
   },
 });
 
-export const cleanupOldAttempts = mutation({
+export const cleanupOldAttempts = internalMutation({
   args: {
     olderThanMinutes: v.optional(v.number()),
   },
@@ -81,7 +81,7 @@ export const cleanupOldAttempts = mutation({
  * Action wrapper for checking and recording rate limit in one call
  * Returns true if allowed, throws error if rate limited
  */
-export const enforceRateLimit = action({
+export const enforceRateLimit = internalAction({
   args: {
     identifier: v.string(),
     action: v.string(),
@@ -113,7 +113,7 @@ export const enforceRateLimit = action({
 });
 
 // Internal helpers for action usage
-export const checkRateLimitInternal = query({
+export const checkRateLimitInternal = internalQuery({
   args: {
     identifier: v.string(),
     action: v.string(),
@@ -147,7 +147,7 @@ export const checkRateLimitInternal = query({
   },
 });
 
-export const recordAttemptInternal = mutation({
+export const recordAttemptInternal = internalMutation({
   args: {
     identifier: v.string(),
     action: v.string(),

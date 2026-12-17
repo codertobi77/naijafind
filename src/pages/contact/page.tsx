@@ -9,6 +9,7 @@ import { HeroSection, Section, Container, Footer } from '../../components/layout
 import { FormInput, FormTextarea, FormSelect } from '../../components/forms';
 import { ContactInfoCard } from '../../components/ui';
 import type { Map, Marker, Popup } from 'mapbox-gl';
+import { escapeHtml } from '../../lib/escapeHtml';
 
 const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_ACCESS_TOKEN || '';
 
@@ -80,8 +81,8 @@ function ContactMap() {
           // Add marker for office location
           const popup = new mapboxgl.Popup({ offset: 25 }).setHTML(
             `<div class="p-2">
-              <h3 class="font-semibold text-sm">${t('contact.office_name')}</h3>
-              <p class="text-xs text-gray-600">${t('contact.office_address')}</p>
+              <h3 class="font-semibold text-sm">${escapeHtml(t('contact.office_name'))}</h3>
+              <p class="text-xs text-gray-600">${escapeHtml(t('contact.office_address'))}</p>
             </div>`
           );
           

@@ -8,6 +8,7 @@ import { useConvexQuery } from '../../hooks/useConvexQuery';
 import { useDictionarySearch } from '../../hooks/useDictionarySearch';
 import { useAction } from 'convex/react';
 import type { Map, Marker, Popup } from 'mapbox-gl';
+import { escapeHtml } from '../../lib/escapeHtml';
 
 const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_ACCESS_TOKEN || '';
 
@@ -506,7 +507,7 @@ function SupplierMapView({ suppliers, userLocation }: { suppliers: Supplier[]; u
       el.style.height = '40px';
       el.innerHTML = `
         <div class="w-10 h-10 ${isExact ? 'bg-green-600' : 'bg-yellow-500'} rounded-full flex items-center justify-center shadow-lg cursor-pointer hover:scale-110 transition-transform border-3 border-white ring-2 ${isExact ? 'ring-green-400' : 'ring-yellow-300'}">
-          <i class="${categoryIcon} text-white text-sm"></i>
+          <i class="${escapeHtml(categoryIcon)} text-white text-sm"></i>
         </div>
         ${!isExact ? '<div class="absolute -bottom-1 -right-1 w-4 h-4 bg-yellow-600 rounded-full flex items-center justify-center border border-white"><i class="ri-question-line text-white text-[8px]"></i></div>' : ''}
       `;
@@ -518,15 +519,15 @@ function SupplierMapView({ suppliers, userLocation }: { suppliers: Supplier[]; u
       }).setHTML(
         `<div class="p-3 min-w-[200px]">
           <div class="flex items-center gap-2 mb-2">
-            <h3 class="font-semibold text-sm text-gray-900">${supplier.name}</h3>
+            <h3 class="font-semibold text-sm text-gray-900">${escapeHtml(supplier.name)}</h3>
             ${isExact 
               ? '<span class="text-[10px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded">' + t('map.exact') + '</span>'
               : '<span class="text-[10px] bg-yellow-100 text-yellow-700 px-1.5 py-0.5 rounded">' + t('map.approximate') + '</span>'
             }
           </div>
-          <p class="text-xs text-gray-600 mb-1">${supplier.category}</p>
-          <p class="text-xs text-gray-500">${supplier.location}</p>
-          ${supplier.rating ? `<div class="flex items-center gap-1 mt-2"><i class="ri-star-fill text-yellow-500 text-xs"></i><span class="text-xs font-medium">${supplier.rating}</span></div>` : ''}
+          <p class="text-xs text-gray-600 mb-1">${escapeHtml(supplier.category)}</p>
+          <p class="text-xs text-gray-500">${escapeHtml(supplier.location)}</p>
+          ${supplier.rating ? `<div class="flex items-center gap-1 mt-2"><i class="ri-star-fill text-yellow-500 text-xs"></i><span class="text-xs font-medium">${escapeHtml(supplier.rating)}</span></div>` : ''}
         </div>`
       );
 
@@ -799,12 +800,12 @@ function ExpandedMapView({
       const popup = new mapboxgl.Popup({ offset: 25, closeButton: false, closeOnClick: false }).setHTML(
         `<div class="p-3 min-w-[200px]">
           <div class="flex items-center gap-2 mb-2">
-            <h3 class="font-semibold text-sm text-gray-900">${supplier.name}</h3>
+            <h3 class="font-semibold text-sm text-gray-900">${escapeHtml(supplier.name)}</h3>
             ${isExact ? '<span class="text-[10px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded">Exact</span>' : '<span class="text-[10px] bg-yellow-100 text-yellow-700 px-1.5 py-0.5 rounded">Approximate</span>'}
           </div>
-          <p class="text-xs text-gray-600 mb-1">${supplier.category}</p>
-          <p class="text-xs text-gray-500">${supplier.location}</p>
-          ${supplier.rating ? `<div class="flex items-center gap-1 mt-2"><i class="ri-star-fill text-yellow-500 text-xs"></i><span class="text-xs font-medium">${supplier.rating}</span></div>` : ''}
+          <p class="text-xs text-gray-600 mb-1">${escapeHtml(supplier.category)}</p>
+          <p class="text-xs text-gray-500">${escapeHtml(supplier.location)}</p>
+          ${supplier.rating ? `<div class="flex items-center gap-1 mt-2"><i class="ri-star-fill text-yellow-500 text-xs"></i><span class="text-xs font-medium">${escapeHtml(supplier.rating)}</span></div>` : ''}
         </div>`
       );
       const marker = new mapboxgl.Marker(el).setLngLat([coords.lng, coords.lat]).setPopup(popup);

@@ -20,6 +20,22 @@ const rl = readline.createInterface({
   output: process.stdout
 });
 
+// Secret bootstrap des routes HTTP d'init (convex/http.ts, P0) : lu depuis
+// .env.local/.env, doit correspondre à BOOTSTRAP_SECRET côté déploiement Convex.
+function loadBootstrapSecret() {
+  for (const envFile of ['.env.local', '.env', '.env.production']) {
+    const envPath = join(process.cwd(), envFile);
+    if (existsSync(envPath)) {
+      try {
+        const match = readFileSync(envPath, 'utf-8').match(/^BOOTSTRAP_SECRET\s*=\s*(.+)$/m);
+        if (match && match[1].trim()) return match[1].trim().replace(/['"]/g, '');
+      } catch { /* ignorer */ }
+    }
+  }
+  return process.env.BOOTSTRAP_SECRET || '';
+}
+const BOOTSTRAP_SECRET = loadBootstrapSecret();
+
 function question(prompt) {
   return new Promise((resolve) => {
     rl.question(prompt, resolve);
@@ -180,6 +196,7 @@ async function main() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...(BOOTSTRAP_SECRET ? { 'x-bootstrap-secret': BOOTSTRAP_SECRET } : {}),
       },
       body: JSON.stringify({
         categories: categoriesToSend

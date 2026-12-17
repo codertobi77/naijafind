@@ -1,4 +1,4 @@
-import { ConvexHttpClient } from "convex/browser";
+import { execFileSync } from "child_process";
 import { readFileSync } from "fs";
 import { resolve } from "path";
 
@@ -24,16 +24,9 @@ loadEnv();
 const args = process.argv.slice(2);
 const isProd = args.includes("--prod");
 
-const CONVEX_URL = isProd
-  ? (process.env.VITE_CONVEX_URL?.replace('.cloud', '.site') || process.env.CONVEX_URL)
-  : (process.env.CONVEX_URL || process.env.VITE_CONVEX_URL);
-
-if (!CONVEX_URL) {
-  console.error("❌ Erreur: CONVEX_URL ou VITE_CONVEX_URL doit être défini");
-  process.exit(1);
-}
-
-const client = new ConvexHttpClient(CONVEX_URL);
+// removeDuplicateSuppliers est une internalAction côté Convex (P0) : seul le
+// CLI Convex (crédentiels admin du déploiement) peut l'invoquer — voir
+// runDeduplication ci-dessous. Plus aucun appel réseau public.
 
 async function runDeduplication() {
   const args = process.argv.slice(2);
@@ -43,10 +36,21 @@ async function runDeduplication() {
   console.log("⏳ Analyse des doublons en cours...\n");
 
   try {
-    // Étape 1: Dry run pour voir les doublons
-    const result = await client.action("suppliers:removeDuplicateSuppliers", {
-      dryRun,
+    // Étape 1: Dry run pour voir les doublons (via `convex run`, cf. ci-dessus)
+    const cliArgs = ["convex", "run", "suppliers:removeDuplicateSuppliers", JSON.stringify({ dryRun })];
+    if (isProd) cliArgs.push("--prod");
+    // Ne pas propager CONVEX_DEPLOYMENT chargé depuis .env.local : le CLI le
+    // lit lui-même depuis .env.local ; la valeur chargée ici peut contenir un
+    // espace parasite après ':' qui casse son parsing ("InvalidDeploymentName").
+    const childEnv = { ...process.env };
+    delete childEnv.CONVEX_DEPLOYMENT;
+    const stdout = execFileSync("npx", cliArgs, {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "inherit"],
+      env: childEnv,
     });
+    const jsonStart = stdout.indexOf("{");
+    const result = JSON.parse(jsonStart >= 0 ? stdout.slice(jsonStart) : stdout);
 
     console.log("=".repeat(60));
     console.log("📊 RÉSULTATS");

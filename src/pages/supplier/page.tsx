@@ -11,6 +11,7 @@ import { SignedIn, SignedOut, useUser } from '@clerk/clerk-react';
 import { useDeepLTranslation } from '../../hooks/useDeepLTranslation';
 import { useToast } from '../../hooks/useToast';
 import { ToastContainer } from '../../components/base';
+import { escapeHtml } from '../../lib/escapeHtml';
 import type { Map, Popup } from 'mapbox-gl';
 
 /**
@@ -269,7 +270,7 @@ function SupplierMapboxMap({ latitude, longitude, name }: { latitude: number; lo
           `;
 
           const popup = new mapboxgl.Popup({ offset: 25 }).setHTML(
-            `<div class="p-3"><h3 class="font-semibold text-sm text-gray-900">${name}</h3></div>`
+            `<div class="p-3"><h3 class="font-semibold text-sm text-gray-900">${escapeHtml(name)}</h3></div>`
           );
 
           new mapboxgl.Marker(el)

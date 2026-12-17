@@ -1,4 +1,5 @@
-import { query, mutation, action } from "./_generated/server";
+import { query, mutation, action, internalMutation } from "./_generated/server";
+// `internal` est importé en fin de fichier (import historique, conservé).
 import { v } from "convex/values";
 
 /**
@@ -33,7 +34,7 @@ export const trackSearch = action({
 /**
  * Internal: Insert search record
  */
-export const _insertSearch = mutation({
+export const _insertSearch = internalMutation({
   args: {
     query: v.string(),
     category: v.optional(v.string()),

@@ -3,6 +3,17 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 
+// SÉCURITÉ (P0) : vérifie que l'appelant est un admin réel (doc users lié à
+// l'identité Clerk). Utilisé par les lectures PII ci-dessous.
+async function isAdminCaller(ctx: any, identity: any): Promise<boolean> {
+  if (!identity?.email) return false;
+  const user = await ctx.db
+    .query("users")
+    .withIndex("email", (q: any) => q.eq("email", identity.email))
+    .first();
+  return !!user && (user.is_admin === true || user.user_type === "admin");
+}
+
 // ==========================================
 // QUOTE REQUEST (RFQ) SYSTEM
 // ==========================================
@@ -331,6 +342,26 @@ export const getQuoteRequest = query({
       .withIndex("quoteRequestId", (q) => q.eq("quoteRequestId", args.quoteRequestId))
       .collect();
 
+    // SÉCURITÉ (P0) : la demande contient des PII acheteur (nom/email/tél).
+    // Accès réservé à l'acheteur (email d'identité), à un fournisseur
+    // destinataire de cette demande, ou à un admin. (Auparavant : publique.)
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) throw new Error("Non autorisé");
+    const isBuyer =
+      identity.email?.toLowerCase() === quoteRequest.buyerEmail?.toLowerCase();
+    if (!isBuyer && !(await isAdminCaller(ctx, identity))) {
+      const callerSupplier = await ctx.db
+        .query("suppliers")
+        .withIndex("userId", (q) => q.eq("userId", identity.tokenIdentifier))
+        .first();
+      const involved =
+        !!callerSupplier &&
+        supplierEntries.some(
+          (e) => String(e.supplierId) === String(callerSupplier._id)
+        );
+      if (!involved) throw new Error("Non autorisé");
+    }
+
     // Fetch supplier details
     const suppliersWithDetails = await Promise.all(
       supplierEntries.map(async (entry) => {
@@ -369,6 +400,14 @@ export const getBuyerQuoteRequests = query({
     status: v.optional(v.union(v.literal("pending"), v.literal("sent"), v.literal("responded"), v.literal("closed"))),
   },
   handler: async (ctx, args) => {
+    // SÉCURITÉ (P0) : on ne lit que SES demandes (email d'identité) ou en admin.
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) throw new Error("Non autorisé");
+    const isSelf =
+      identity.email?.toLowerCase() === args.buyerEmail.toLowerCase();
+    if (!isSelf && !(await isAdminCaller(ctx, identity))) {
+      throw new Error("Non autorisé");
+    }
     const limit = Math.min(args.limit ?? 50, 100);
 
     let query = ctx.db

@@ -6,6 +6,26 @@ import type { Id } from "./_generated/dataModel";
 import { getSiteUrl } from "./moneroo";
 import { supplierReplyTemplate } from "./emailTemplates";
 
+// SÉCURITÉ (P0) : seul le fournisseur destinataire du fil (ou un admin) peut
+// lire ses réponses, marquer le message comme lu, ou y répondre.
+async function requireMessageAccess(ctx: any, identity: any, supplierId: unknown) {
+  const supplier = await ctx.db
+    .query("suppliers")
+    .withIndex("userId", (q: any) => q.eq("userId", identity.tokenIdentifier))
+    .first();
+  if (supplier && String(supplier._id) === String(supplierId)) {
+    return supplier;
+  }
+  const user = await ctx.db
+    .query("users")
+    .withIndex("email", (q: any) => q.eq("email", identity.email ?? ""))
+    .first();
+  if (user?.is_admin || user?.user_type === "admin") {
+    return supplier;
+  }
+  throw new Error("Non autorisé");
+}
+
 // ==========================================
 // INTERNAL FUNCTIONS FOR SUPPLIER DEDUPLICATION
 // ==========================================
@@ -81,6 +101,10 @@ export const getMessageReplies = query({
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
 
+    const originalMessage = await ctx.db.get(args.messageId as Id<"messages">);
+    if (!originalMessage) return [];
+    await requireMessageAccess(ctx, identity, originalMessage.supplierId);
+
     const replies = await ctx.db
       .query("message_replies")
       .withIndex("messageId", (q) => q.eq("messageId", args.messageId))
@@ -104,6 +128,7 @@ export const markMessageAsRead = mutation({
 
     const message = await ctx.db.get(args.messageId as Id<"messages">);
     if (!message) throw new Error("Message not found");
+    await requireMessageAccess(ctx, identity, message.supplierId);
 
     if (message.status === "unread") {
       await ctx.db.patch(args.messageId as Id<"messages">, {
@@ -136,6 +161,13 @@ export const replyToMessage = mutation({
 
     const originalMessage = await ctx.db.get(args.messageId as Id<"messages">);
     if (!originalMessage) throw new Error("Original message not found");
+
+    // SÉCURITÉ (P0) : on ne répond que dans SON fil (auparavant tout
+    // fournisseur pouvait répondre dans le fil d'un concurrent et déclencher
+    // l'email à l'acheteur).
+    if (String(originalMessage.supplierId) !== String(supplier._id)) {
+      throw new Error("Non autorisé");
+    }
 
     // Insert reply in database
     await ctx.db.insert("message_replies", {

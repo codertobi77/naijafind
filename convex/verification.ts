@@ -207,6 +207,21 @@ export const getPendingVerificationDocuments = query({
 export const getVerificationStatus = query({
   args: { supplierId: v.string() },
   handler: async (ctx, { supplierId }) => {
+    // SÉCURITÉ (P0) : statut des pièces réservé au fournisseur propriétaire
+    // ou à un admin (auparavant : lecture publique par supplierId arbitraire).
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) throw new Error("Non autorisé");
+    const supplier = (await ctx.db.get(supplierId as any)) as any;
+    const isOwner = !!supplier && supplier.userId === identity.tokenIdentifier;
+    if (!isOwner) {
+      const user = await ctx.db
+        .query("users")
+        .withIndex("email", (q) => q.eq("email", identity.email ?? ""))
+        .first();
+      if (!user?.is_admin && user?.user_type !== "admin") {
+        throw new Error("Non autorisé");
+      }
+    }
     const documents = await ctx.db
       .query("verification_documents")
       .withIndex("supplierId", (q) => q.eq("supplierId", supplierId))

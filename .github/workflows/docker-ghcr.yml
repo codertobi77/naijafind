@@ -9,7 +9,30 @@ permissions:
   packages: write
 
 jobs:
+  # Garde-fous qualité (P0) : tests bloquants avant tout build/push d'image.
+  # Le typecheck reste en continue-on-error tant que `tsc --noEmit` n'est pas
+  # revenu à 0 erreur (voir PLAN.md, P0.7) — le retirer dès que c'est le cas.
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - run: npm ci
+
+      - name: Tests unitaires (bloquant)
+        run: npm run test:run
+
+      - name: Typecheck (non bloquant jusqu'a 0 erreur, voir PLAN.md P0.7)
+        continue-on-error: true
+        run: npx tsc --noEmit -p tsconfig.app.json
+
   build:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

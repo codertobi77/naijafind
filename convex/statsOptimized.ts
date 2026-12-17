@@ -1,6 +1,6 @@
-import { action, query } from "./_generated/server";
+import { action, query, internalAction, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
-import { api } from "./_generated/api";
+import { internal } from "./_generated/api";
 
 /**
  * Bandwidth-optimized actions for real-time statistics
@@ -39,7 +39,7 @@ export const getCategoryStats = action({
   args: {},
   handler: async (ctx) => {
     // Use internal query to do aggregation server-side
-    const result = await ctx.runQuery(api.statsOptimized._getCategoryStatsInternal);
+    const result = await ctx.runQuery(internal.statsOptimized._getCategoryStatsInternal);
     return result;
   },
 });
@@ -47,7 +47,7 @@ export const getCategoryStats = action({
 /**
  * Internal query: Do the actual aggregation
  */
-export const _getCategoryStatsInternal = query({
+export const _getCategoryStatsInternal = internalQuery({
   args: {},
   handler: async (ctx) => {
     // Get all categories (usually small number, but bounded for safety)
@@ -323,14 +323,14 @@ export const getSupplierStats = query({
  * Can be called manually by admin when needed
  * Uses actions for bandwidth optimization on large datasets
  */
-export const calculateGlobalStatsAction = action({
+export const calculateGlobalStatsAction = internalAction({
   args: {},
   handler: async (ctx) => {
     // This action can be used to verify stats or for migration purposes
     // It performs the same calculations as getAdminStats but as an action
     // which can be better for very large datasets
     
-    const stats = await ctx.runQuery(api.statsOptimized._adminStatsInternal);
+    const stats = await ctx.runQuery(internal.statsOptimized._adminStatsInternal);
     
     return {
       success: true,
@@ -343,7 +343,7 @@ export const calculateGlobalStatsAction = action({
 /**
  * Internal query used by the action
  */
-export const _adminStatsInternal = query({
+export const _adminStatsInternal = internalQuery({
   args: {},
   handler: async (ctx) => {
     // Same logic as getAdminStats but without auth check

@@ -1,4 +1,4 @@
-import { action, mutation, query, internalQuery, internalMutation } from "./_generated/server";
+import { action, mutation, query, internalQuery, internalMutation, internalAction } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -183,7 +183,7 @@ const commonStopWords = new Set([
  * Action: Migrate all products - CLI VERSION (no auth required)
  * WARNING: Only use this for local development/CLI scripts
  */
-export const migrateAllProductsCLI = action({
+export const migrateAllProductsCLI = internalAction({
   args: {
     defaultLanguage: v.optional(v.string()),
     batchSize: v.optional(v.number()),
@@ -565,7 +565,7 @@ export const computeMatchesForAllProducts = action({
  * WARNING: Only use this for local development/CLI scripts
  * OPTIMIZED: Process ONE batch only to avoid timeout
  */
-export const computeMatchesForAllProductsCLI = action({
+export const computeMatchesForAllProductsCLI = internalAction({
   args: {
     batchSize: v.optional(v.number()),
     onlyWithoutMatches: v.optional(v.boolean()),
@@ -668,7 +668,7 @@ export const computeMatchesForAllProductsCLI = action({
  * Action: Run complete migration (products + matches) - CLI VERSION
  * WARNING: Only use this for local development/CLI scripts
  */
-export const runFullMigrationCLI = action({
+export const runFullMigrationCLI = internalAction({
   args: {
     defaultLanguage: v.optional(v.string()),
     productBatchSize: v.optional(v.number()),
@@ -859,7 +859,7 @@ export const _statusCountCandidatesPage = internalQuery({
  * Action: Get migration status - CLI VERSION
  * IMPORTANT: action, not query, so each runQuery gets its own execution budget.
  */
-export const getMigrationStatusCLI = action({
+export const getMigrationStatusCLI = internalAction({
   args: {},
   handler: async (ctx) => {
     let productCursor: string | null = null;
@@ -1088,7 +1088,7 @@ export const migrateSingleProduct = mutation({
  * Mutation: Remove translations field from all products (cleanup migration)
  * This fixes the schema validation error when deploying
  */
-export const removeTranslationsField = mutation({
+export const removeTranslationsField = internalMutation({
   args: {},
   handler: async (ctx) => {
     const products = await ctx.db.query("products").collect();
@@ -1215,7 +1215,7 @@ export const _setProductIsSearchable = internalMutation({
  * Action: Migrate all active products to have isSearchable: true
  * Can be called from admin dashboard or CLI
  */
-export const migrateActiveProductsToSearchable = action({
+export const migrateActiveProductsToSearchable = internalAction({
   args: {
     batchSize: v.optional(v.number()),
   },

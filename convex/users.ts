@@ -10,8 +10,13 @@ async function ensureUserHelper(ctx: any, args: any) {
     throw new Error("Non autorisé: Impossible d'obtenir l'identité utilisateur. Veuillez vous reconnecter.");
   }
 
-  // Use email from args if provided, otherwise use identity email
-  const userEmail = args.email || identity.email;
+  // SÉCURITÉ (P0) : l'email vient TOUJOURS de l'identité Clerk vérifiée,
+  // jamais d'un argument client (sinon usurpation/écriture sur un tiers).
+  const userEmail = identity.email;
+  // Rôles auto-attribuables par le client ; 'admin' est volontairement absent.
+  const requestedUserType = ['user', 'buyer', 'supplier'].includes(args.user_type)
+    ? args.user_type
+    : undefined;
   
   if (!userEmail) {
     throw new Error("Email requis: Aucun email trouvé pour cet utilisateur.");
@@ -27,18 +32,15 @@ async function ensureUserHelper(ctx: any, args: any) {
     // S'assurer que created_at existe, sinon l'ajouter
     const patchData: any = {};
     
-    // Mettre à jour user_type même s'il existe déjà (permettre le changement de rôle)
-    // Mais seulement si un user_type est fourni dans les arguments
-    if (args.user_type && args.user_type !== existing.user_type) {
-      patchData.user_type = args.user_type;
-      // Si c'est un admin, mettre aussi is_admin
-      if (args.user_type === 'admin') {
-        patchData.is_admin = true;
-      }
-      // Si ce n'est pas un admin, s'assurer que is_admin est false
-      else if (existing.is_admin) {
-        patchData.is_admin = false;
-      }
+    // Changement de rôle : uniquement vers la liste blanche ci-dessus.
+    // Un client ne peut JAMAIS obtenir 'admin' ni toucher is_admin (P0 :
+    // auto-promotion admin) ; un admin pré-créé conserve is_admin même en
+    // repassant par le choix de rôle.
+    if (requestedUserType && requestedUserType !== existing.user_type) {
+      patchData.user_type = requestedUserType;
+    }
+    if (args.user_type === 'admin' && !existing.is_admin) {
+      console.error("Tentative d'auto-promotion admin ignorée pour", userEmail);
     }
     
     // Mettre à jour les autres champs s'ils sont fournis et différents
@@ -114,8 +116,8 @@ async function ensureUserHelper(ctx: any, args: any) {
 
   const id = await ctx.db.insert("users", {
     email: userEmail ?? "",
-    user_type: args.user_type,
-    is_admin: args.user_type === 'admin',
+    user_type: requestedUserType ?? 'user',
+    is_admin: false,
     phone: args.phone,
     firstName: args.firstName,
     lastName: args.lastName,
@@ -195,7 +197,8 @@ export const signUpSupplier = mutation({
       phone: args.phone,
       firstName: args.firstName,
       lastName: args.lastName,
-      email: args.email, // Add email to ensureUserHelper call
+      // N.B. : ne pas passer args.email — l'identité users vient du token Clerk
+      // (cf. ensureUserHelper) ; args.email reste l'email métier du fournisseur ci-dessous.
     });
 
     // Application-level enforcement: Check for existing supplier profile for this user

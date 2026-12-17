@@ -1,4 +1,4 @@
-import { mutation, internalMutation } from "./_generated/server";
+import { mutation, internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 
 // Helper function to check if user is admin
@@ -202,17 +202,22 @@ export const initCustomCategoriesInternal = internalMutation({
   },
 });
 
-// Mutation publique pour l'initialisation (sans vérification d'authentification)
-// Permet d'initialiser la base de données avant la création d'utilisateurs admin
+// Mutation publique pour l'initialisation — SÉCURITÉ (P0) : réservée aux
+// admins (bouton « initialiser » de l'admin). Le bootstrap initial sans
+// compte passe par la route HTTP /init protégée par BOOTSTRAP_SECRET, qui
+// appelle initCategoriesInternal.
 export const initCategories = mutation({
   args: {},
   handler: async (ctx) => {
+    if (!(await isAdmin(ctx))) {
+      throw new Error("Non autorisé");
+    }
     return await createCategories(ctx, "system");
   },
 });
 
 // Helper pour obtenir le nombre de suppliers par catégorie
-export const getCategoryStats = mutation({
+export const getCategoryStats = internalQuery({
   args: {},
   handler: async (ctx) => {
     const allSuppliers = await ctx.db.query("suppliers").collect();

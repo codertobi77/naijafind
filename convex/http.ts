@@ -4,12 +4,35 @@ import { internal } from "./_generated/api";
 
 const http = httpRouter();
 
+// SÉCURITÉ (P0) : les routes d'initialisation ci-dessous modifient l'état de
+// façon privilégiée (catégories, création d'admin, migrations). Elles exigent
+// le secret de bootstrap déployé côté Convex (env BOOTSTRAP_SECRET, à définir
+// via `convex env set BOOTSTRAP_SECRET ...`), transmis en en-tête
+// `x-bootstrap-secret` (ou `Authorization: Bearer ...`) par les scripts ops.
+// Fail-closed : secret absent côté serveur → tout accès refusé.
+function isBootstrapAuthorized(request: Request): boolean {
+  const secret = process.env.BOOTSTRAP_SECRET;
+  if (!secret) return false;
+  const header =
+    request.headers.get("x-bootstrap-secret") ??
+    request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  return header === secret;
+}
+
+function unauthorizedResponse(): Response {
+  return new Response(
+    JSON.stringify({ success: false, error: "Non autorisé" }),
+    { status: 401, headers: { "Content-Type": "application/json" } }
+  );
+}
+
 // Route pour initialiser la base de données (sans authentification requise)
 // Utilisation: POST /init ou GET /init
 http.route({
   path: "/init",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
+    if (!isBootstrapAuthorized(request)) return unauthorizedResponse();
     try {
       // Appeler la mutation d'initialisation interne (sans authentification)
       const result = await ctx.runMutation(internal.init.initCategoriesInternal, {});
@@ -44,7 +67,8 @@ http.route({
 http.route({
   path: "/init",
   method: "GET",
-  handler: httpAction(async (ctx) => {
+  handler: httpAction(async (ctx, request) => {
+    if (!isBootstrapAuthorized(request)) return unauthorizedResponse();
     try {
       const result = await ctx.runMutation(internal.init.initCategoriesInternal, {});
       return new Response(
@@ -79,6 +103,7 @@ http.route({
   path: "/admin/create",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
+    if (!isBootstrapAuthorized(request)) return unauthorizedResponse();
     try {
       let body;
       try {
@@ -159,6 +184,7 @@ http.route({
   path: "/categories/init",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
+    if (!isBootstrapAuthorized(request)) return unauthorizedResponse();
     try {
       let body;
       try {
@@ -236,6 +262,7 @@ http.route({
   path: "/suppliers/migrate-booleans",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
+    if (!isBootstrapAuthorized(request)) return unauthorizedResponse();
     try {
       // Call the internal mutation to migrate supplier boolean fields
       const result = await ctx.runMutation(internal.init.migrateSupplierBooleans, {});

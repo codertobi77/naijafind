@@ -1,11 +1,11 @@
 import { v } from 'convex/values';
-import { mutation } from './_generated/server';
+import { internalMutation, internalQuery } from './_generated/server';
 
 /**
  * Bulk import data for migration purposes
  * Use with caution - only for admin/migration operations
  */
-export const bulkImport = mutation({
+export const bulkImport = internalMutation({
   args: {
     table: v.string(),
     data: v.array(v.any()),
@@ -59,7 +59,7 @@ export const bulkImport = mutation({
 /**
  * Clear all data from a table (use with extreme caution!)
  */
-export const clearTable = mutation({
+export const clearTable = internalMutation({
   args: {
     table: v.string(),
     confirm: v.boolean(),
@@ -105,7 +105,7 @@ export const clearTable = mutation({
 /**
  * Get table stats for verification
  */
-export const getTableStats = mutation({
+export const getTableStats = internalQuery({
   args: {
     table: v.string(),
   },

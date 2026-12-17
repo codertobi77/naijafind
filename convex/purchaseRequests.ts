@@ -10,7 +10,7 @@ import { XPRESS_PRICING, XPRESS_COMMISSION_RATE } from "./pricing";
 /**
  * Internal: Create purchase request (called from action)
  */
-export const _createPurchaseRequest = mutation({
+export const _createPurchaseRequest = internalMutation({
   args: {
     description: v.string(),
     quantity: v.number(),
@@ -66,7 +66,7 @@ export const _createPurchaseRequest = mutation({
 /**
  * Internal: Create notification (called from action)
  */
-export const _createNotification = mutation({
+export const _createNotification = internalMutation({
   args: {
     userId: v.string(),
     type: v.string(),
@@ -397,7 +397,11 @@ export const createPurchaseRequest = action({
         unit: args.unit,
         whatsapp: args.whatsapp,
         attachment: args.attachment,
-        processingOption: args.processingOption,
+        // SÉCURITÉ (P0) : 'xpress' ne peut JAMAIS être auto-attribué par le
+        // client (Xpress = payé 15 000 XOF). Le seul chemin légitime est la
+        // création depuis un paiement vérifié (_createRequestFromXpressPayment).
+        // L'argument reste accepté pour compatibilité mais est ignoré ici.
+        processingOption: 'normal',
         userId: userId,
       }
     );
@@ -526,9 +530,33 @@ export const getPurchaseRequestById = query({
       return null;
     }
     
-    // Accessible à tout utilisateur authentifié : les fournisseurs notifiés
-    // doivent pouvoir consulter la demande d'achat pour y répondre.
-    return request;
+    // SÉCURITÉ (P0) : accès réservé à l'acheteur propriétaire, à un
+    // fournisseur ayant soumis un devis sur cette demande, ou à un admin.
+    // (Auparavant : tout utilisateur authentifié recevait la demande complète.)
+    if (request.userId === identity.tokenIdentifier) {
+      return request;
+    }
+    const callerUser = await ctx.db
+      .query("users")
+      .withIndex("email", (q) => q.eq("email", identity.email ?? ""))
+      .first();
+    if (callerUser?.is_admin || callerUser?.user_type === "admin") {
+      return request;
+    }
+    const callerSupplier = await ctx.db
+      .query("suppliers")
+      .withIndex("userId", (q) => q.eq("userId", identity.tokenIdentifier))
+      .first();
+    if (callerSupplier) {
+      const quotes = await ctx.db
+        .query("quotes")
+        .withIndex("requestId", (q) => q.eq("requestId", args.id))
+        .take(500);
+      if (quotes.some((quote) => String(quote.supplierId) === String(callerSupplier._id))) {
+        return request;
+      }
+    }
+    throw new Error("Non autorisé");
   }
 });
 
