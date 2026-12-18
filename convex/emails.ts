@@ -1,4 +1,4 @@
-import { mutation, query } from "./_generated/server";
+import { mutation, query, internalMutation } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -339,6 +339,33 @@ export const unsubscribeFromNewsletter = mutation({
  * Admin only function — envoi par lots via l'endpoint batch Resend
  * (chunks de BATCH_SIZE, une action planifiée par chunk).
  */
+/**
+ * P1 (préparation, à exécuter après déploiement backend) : attribuer un
+ * jeton de désinscription aux anciens abonnements actifs qui n'en ont pas
+ * (ils restent désinscriptibles par email seul tant que ce backfill n'a pas
+ * tourné sur le déploiement visé). Idempotent : ne touche que les lignes
+ * sans jeton. Relançable par lots via `limit`.
+ *   npx convex run emails:_backfillNewsletterTokens '{"limit":500}'
+ */
+export const _backfillNewsletterTokens = internalMutation({
+  args: { limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const limit = Math.min(args.limit ?? 500, 2000);
+    const subs = await ctx.db
+      .query("newsletter_subscriptions")
+      .withIndex("status", (q) => q.eq("status", "active"))
+      .take(limit);
+    let updated = 0;
+    for (const s of subs) {
+      if (!s.token) {
+        await ctx.db.patch(s._id, { token: crypto.randomUUID() });
+        updated++;
+      }
+    }
+    return { checked: subs.length, updated };
+  },
+});
+
 export const sendNewsletter = mutation({
   args: {
     subject: v.string(),

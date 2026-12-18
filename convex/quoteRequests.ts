@@ -128,6 +128,16 @@ export const createQuoteRequest = mutation({
     if (args.supplierIds.length === 0) {
       throw new Error("At least one supplier must be selected");
     }
+    // P1 : bornes de validation (avant : aucune limite sur textes/listes)
+    if (args.buyerName.length > 200 || args.message.length > 5000) {
+      throw new Error("Message ou nom trop long");
+    }
+    if (args.supplierIds.length > 50) {
+      throw new Error("Trop de fournisseurs sélectionnés (50 maximum)");
+    }
+    if (args.quantity !== undefined && !(args.quantity > 0)) {
+      throw new Error("La quantité doit être supérieure à 0");
+    }
 
     // Get current user if authenticated
     const identity = await ctx.auth.getUserIdentity();

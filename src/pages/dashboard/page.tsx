@@ -2167,7 +2167,7 @@ function ProductsSection({
 function ReviewsSection({
   data,
   onRespond,
-  onDelete,
+  onDelete: _onDelete,
 }: {
   data: DashboardData | null;
   onRespond: (review: any) => void;
@@ -2231,12 +2231,8 @@ function ReviewsSection({
                 >
                   {review.response ? t('dashboard.edit_response') : t('dashboard.reply')}
                 </button>
-                <button
-                  onClick={() => onDelete(review)}
-                  className="rounded-lg px-3 py-1 text-sm font-medium text-red-600 hover:bg-red-50"
-                >
-                  Supprimer
-                </button>
+                {/* P1 : bouton « Supprimer » retiré du dashboard fournisseur —
+                    le backend réserve la suppression à l'auteur/admin (2026-12-18). */}
               </div>
             </Card>
           ))

@@ -45,6 +45,17 @@ export const createProduct = mutation({
       .first();
     if (!supplier) throw new Error("Profil fournisseur non trouvé");
 
+    // P1 : bornes de validation (avant : prix/stock négatifs et textes
+    // illimités acceptés par l'API)
+    if (args.price < 0) throw new Error("Le prix ne peut pas être négatif");
+    if (args.stock < BigInt(0)) throw new Error("Le stock ne peut pas être négatif");
+    if (args.name.trim().length === 0 || args.name.length > 200) {
+      throw new Error("Le nom du produit doit contenir entre 1 et 200 caractères");
+    }
+    if (args.description && args.description.length > 5000) {
+      throw new Error("La description est trop longue (5000 caractères maximum)");
+    }
+
     const now = new Date().toISOString();
     const id = await ctx.db.insert("products", {
       supplierId: supplier._id,
@@ -84,6 +95,16 @@ export const updateProduct = mutation({
 
     const supplier = await ctx.db.query("suppliers").withIndex("userId", (q) => q.eq("userId", identity.tokenIdentifier)).first();
     if (!supplier || prod.supplierId !== supplier._id) throw new Error("Accès refusé");
+
+    // P1 : mêmes bornes qu'à la création, sur les champs fournis
+    if (args.price !== undefined && args.price < 0) throw new Error("Le prix ne peut pas être négatif");
+    if (args.stock !== undefined && args.stock < BigInt(0)) throw new Error("Le stock ne peut pas être négatif");
+    if (args.name !== undefined && (args.name.trim().length === 0 || args.name.length > 200)) {
+      throw new Error("Le nom du produit doit contenir entre 1 et 200 caractères");
+    }
+    if (args.description !== undefined && args.description.length > 5000) {
+      throw new Error("La description est trop longue (5000 caractères maximum)");
+    }
 
     await ctx.db.patch(args.id, {
       name: args.name ?? prod.name,

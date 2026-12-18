@@ -1,0 +1,57 @@
+name: Deploy to Vercel (production)
+
+# Workflow dédié (2026-12-18) : seul chemin automatique de déploiement du
+# frontend. Un push qui ne touche que le backend (convex/**), les scripts ou
+# la documentation ne déclenche pas de déploiement Vercel (le backend Convex
+# se déploie séparément via le CLI Convex, sur décision explicite).
+#
+# Secrets requis (Settings → Secrets and variables → Actions) :
+#   VERCEL_TOKEN, VERCEL_ORG_ID, VERCEL_PROJECT_ID
+# (org/project : valeurs de .vercel/project.json en local ; token :
+#  https://vercel.com/account/tokens)
+# Tant que ces secrets ne sont pas définis, ce workflow échoue sans déployer
+# (le site reste sur le dernier déploiement en ligne).
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'convex/**'
+      - 'scripts/**'
+      - '*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - run: npm ci
+
+      - name: Tests (bloquant avant déploiement)
+        run: npm run test:run
+
+      - name: Install Vercel CLI
+        run: npm install --global vercel@65
+
+      - name: Pull Vercel environment (production)
+        run: vercel pull --yes --environment=production
+
+      - name: Build (production)
+        run: vercel build --prod
+
+      - name: Deploy prebuilt to production
+        run: vercel deploy --prebuilt --prod

@@ -1,8 +1,10 @@
 name: Build and Push (GHCR)
 
 on:
-  push:
-    branches: [ "main" ]
+  # Manuel uniquement depuis le 2026-12-18 : le déploiement automatique
+  # (push sur main) passe par le workflow dédié deploy-vercel.yml.
+  # Lancer manuellement (bouton « Run workflow ») pour (re)déployer le VPS.
+  workflow_dispatch:
 
 permissions:
   contents: read
