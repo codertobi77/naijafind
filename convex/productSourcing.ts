@@ -554,22 +554,36 @@ export const computeProductMatches = action({
  * Action: Recompute all matches for a supplier
  * Call this when supplier profile changes significantly
  */
+/**
+ * P1 : contexte de recompute (fournisseur + produits cherchables) pour
+ * l'action recomputeSupplierMatches — une action n'a pas ctx.db.
+ */
+export const _getRecomputeContext = internalQuery({
+  args: { supplierId: v.id("suppliers") },
+  handler: async (ctx, args) => {
+    const supplier = await ctx.db.get(args.supplierId);
+    if (!supplier) return { supplier: null, products: [] };
+    const products = await ctx.db
+      .query("products")
+      .withIndex("isSearchable", (q) => q.eq("isSearchable", true))
+      .take(500);
+    return { supplier, products };
+  },
+});
+
 export const recomputeSupplierMatches = action({
   args: {
     supplierId: v.id("suppliers"),
   },
   handler: async (ctx, args) => {
-    // Get supplier details
-    const supplier = await ctx.db.get(args.supplierId);
+    // P1 : ctx.db n'existe pas dans une action — lecture via internalQuery.
+    const { supplier, products } = await ctx.runQuery(
+      internal.productSourcing._getRecomputeContext,
+      { supplierId: args.supplierId }
+    );
     if (!supplier) {
       return { success: false, error: "Supplier not found" };
     }
-
-    // Get all products
-    const products = await ctx.db
-      .query("products")
-      .withIndex("isSearchable", (q) => q.eq("isSearchable", true))
-      .take(500);
 
     let updatedCount = 0;
 

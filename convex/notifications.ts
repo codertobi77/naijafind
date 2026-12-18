@@ -339,6 +339,11 @@ export const sendBulkNotification = mutation({
     // Garde admin + réconciliation du doc admin (repli email : cf. requireAdminSender)
     await requireAdminSender(ctx, identity);
 
+    // P1 : plafond de lot (avant : Promise.all non borné sur la liste client)
+    if (args.userIds.length > 500) {
+      throw new Error("Lot trop volumineux (500 destinataires maximum par appel)");
+    }
+
     // Cibles réelles : _id → tokenIdentifier si connu (cf. resolveRecipientUserId)
     const userIds = await Promise.all(
       args.userIds.map((id) => resolveRecipientUserId(ctx, id))

@@ -568,6 +568,30 @@ export const getAllQuoteRequests = query({
  * Action: Get quote request statistics
  * Useful for dashboards
  */
+/**
+ * P1 : collecte des statuts pour getQuoteRequestStats (une action n'a pas
+ * ctx.db). Branche globale bornée à 1000 : comptages approximatifs au-delà.
+ */
+export const _collectQuoteStats = internalQuery({
+  args: { supplierId: v.optional(v.id("suppliers")) },
+  handler: async (ctx, args) => {
+    const statuses: string[] = [];
+    if (args.supplierId) {
+      const entries = await ctx.db
+        .query("quoteRequestSuppliers")
+        .withIndex("supplierId", (q) => q.eq("supplierId", args.supplierId!))
+        .take(5000);
+      for (const entry of entries) {
+        const qr = await ctx.db.get(entry.quoteRequestId);
+        if (qr) statuses.push(qr.status);
+      }
+      return statuses;
+    }
+    const all = await ctx.db.query("quoteRequests").take(1000);
+    return all.map((qr) => qr.status);
+  },
+});
+
 export const getQuoteRequestStats = action({
   args: {
     supplierId: v.optional(v.id("suppliers")),
@@ -585,19 +609,18 @@ export const getQuoteRequestStats = action({
     };
 
     if (args.supplierId) {
-      // Supplier-specific stats
-      const entries = await ctx.db
-        .query("quoteRequestSuppliers")
-        .withIndex("supplierId", (q) => q.eq("supplierId", args.supplierId!))
-        .collect();
-
-      stats.total = entries.length;
-
-      for (const entry of entries) {
-        const qr = await ctx.db.get(entry.quoteRequestId);
-        if (qr) {
-          stats[qr.status as keyof typeof stats]++;
-        }
+      // P1 : un fournisseur ne consulte que SES stats (ou un admin) —
+      // auparavant n'importe quel authentifié pouvait passer un supplierId tiers.
+      const callerSupplier = await ctx.runQuery(
+        internal.paymentsData._getSupplierByUserId,
+        { userId: identity.tokenIdentifier }
+      );
+      const user = await ctx.runQuery(internal.users._getUserByEmail, {
+        email: identity.email ?? "",
+      });
+      const isAdmin = !!user && (user.is_admin === true || user.user_type === "admin");
+      if (!isAdmin && String(callerSupplier?._id) !== String(args.supplierId)) {
+        throw new Error("Accès refusé");
       }
     } else {
       // Global stats (admin only)
@@ -608,13 +631,15 @@ export const getQuoteRequestStats = action({
       if (!user?.is_admin && user?.user_type !== "admin") {
         throw new Error("Admin only for global stats");
       }
+    }
 
-      const quoteRequests = await ctx.db.query("quoteRequests").take(1000);
-      stats.total = quoteRequests.length;
-
-      for (const qr of quoteRequests) {
-        stats[qr.status as keyof typeof stats]++;
-      }
+    // P1 : ctx.db n'existe pas dans une action — collecte via internalQuery.
+    const statuses = await ctx.runQuery(internal.quoteRequests._collectQuoteStats, {
+      supplierId: args.supplierId,
+    });
+    stats.total = statuses.length;
+    for (const status of statuses) {
+      if (status in stats) stats[status as keyof typeof stats]++;
     }
 
     return stats;

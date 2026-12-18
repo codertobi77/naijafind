@@ -187,6 +187,9 @@ export default defineSchema({
   // Newsletter subscriptions
   newsletter_subscriptions: defineTable({
     email: v.string(),
+    // P1 : jeton de désinscription (liens email) — optionnel pour les
+    // abonnements antérieurs au 2026-12-18 (désinscription par email seul).
+    token: v.optional(v.string()),
     name: v.optional(v.string()),
     sector: v.optional(v.string()),
     status: v.string(), // 'active' | 'unsubscribed' | 'bounced'

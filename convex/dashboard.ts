@@ -19,22 +19,39 @@ export const supplierDashboard = query({
     // On conserve la forme de l'API avec des valeurs vides.
     const orders: any[] = [];
 
-    const productsResult = await ctx.db
-      .query("products")
-      .filter(q => q.eq(q.field("supplierId"), supplier._id as unknown as string))
-      .paginate({ cursor: null, numItems: MAX_PAGE_SIZE });
-    const products = productsResult.page;
-    
-    const reviewsResult = await ctx.db
-      .query("reviews")
-      .withIndex("supplierId", (q) => q.eq("supplierId", supplier._id as unknown as string))
-      .paginate({ cursor: null, numItems: MAX_PAGE_SIZE });
-    const reviews = reviewsResult.page;
+    // P1 : comptages EXHAUSTIFS par pagination (avant : tronqués à la 1re
+    // page de 500 — faux dès qu'un fournisseur dépasse 500 produits/avis).
+    // Seule la première page des avis est retournée dans la réponse.
+    let totalProducts = 0;
+    let productsCursor: string | null = null;
+    for (let page = 0; page < 40; page++) {
+      const res = await ctx.db
+        .query("products")
+        .withIndex("supplierId", (q) => q.eq("supplierId", supplier._id as unknown as string))
+        .paginate({ cursor: productsCursor, numItems: MAX_PAGE_SIZE });
+      totalProducts += res.page.length;
+      if (res.isDone) break;
+      productsCursor = res.continueCursor;
+    }
+
+    let totalReviews = 0;
+    let ratingSum = 0;
+    let reviewsCursor: string | null = null;
+    let reviews: any[] = [];
+    for (let page = 0; page < 40; page++) {
+      const res = await ctx.db
+        .query("reviews")
+        .withIndex("supplierId", (q) => q.eq("supplierId", supplier._id as unknown as string))
+        .paginate({ cursor: reviewsCursor, numItems: MAX_PAGE_SIZE });
+      if (page === 0) reviews = res.page;
+      totalReviews += res.page.length;
+      ratingSum += res.page.reduce((s, r) => s + r.rating, 0);
+      if (res.isDone) break;
+      reviewsCursor = res.continueCursor;
+    }
 
     const totalOrders = 0;
-    const totalProducts = products.length;
-    const totalReviews = reviews.length;
-    const averageRating = reviews.length > 0 ? Math.round((reviews.reduce((s, r) => s + r.rating, 0) / reviews.length) * 10) / 10 : 0;
+    const averageRating = totalReviews > 0 ? Math.round((ratingSum / totalReviews) * 10) / 10 : 0;
 
     const monthlyRevenue = 0;
 

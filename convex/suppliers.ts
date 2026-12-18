@@ -1420,30 +1420,53 @@ export const claimSupplier = mutation({
       throw new Error("Fournisseur non trouvé");
     }
     
-    // Check if supplier is already claimed
-    if (supplier.userId && supplier.userId !== user._id) {
+    // Check if supplier is already claimed (P1 : cohérence d'identité —
+    // userId peut valoir l'_id du doc users OU le tokenIdentifier selon
+    // l'origine du fournisseur ; on accepte les deux formes pour soi-même)
+    const isMine =
+      supplier.userId === user._id ||
+      supplier.userId === identity.tokenIdentifier;
+    if (supplier.userId && !isMine) {
       throw new Error("Cette entreprise a déjà été réclamée");
     }
-    
-    // Verify email matches (basic validation)
+
+    // P1 : preuve d'email RÉELLE (avant : calculée puis jetée via `void`).
+    // Par défaut (email_verified), l'email du compte Clerk doit correspondre
+    // à celui de l'entreprise. manual_review reste le chemin de vérification
+    // admin sans correspondance — la demande reste pending jusqu'à décision.
+    const claimType = args.claimType || "email_verified";
     const supplierEmail = (supplier.email || "").toLowerCase();
-    const claimerEmail = args.userEmail.toLowerCase();
-    // Email validation can be extended here
-    void supplierEmail;
-    void claimerEmail;
+    const identityEmail = (identity.email || "").toLowerCase();
+    if (
+      claimType === "email_verified" &&
+      (!identityEmail || supplierEmail !== identityEmail)
+    ) {
+      throw new Error("L'email de votre compte ne correspond pas à l'email de l'entreprise");
+    }
+
+    // Pas de double demande en attente pour la même entreprise
+    const pendingClaim = await ctx.db
+      .query("supplierClaims")
+      .withIndex("supplierId", (q) => q.eq("supplierId", args.supplierId))
+      .filter((q) => q.eq(q.field("status"), "pending"))
+      .first();
+    if (pendingClaim) {
+      throw new Error("Une demande de réclamation est déjà en cours pour cette entreprise");
+    }
     
     // Create a claim record
     const claimId = await ctx.db.insert("supplierClaims", {
       supplierId: args.supplierId,
       userId: user._id,
-      userEmail: args.userEmail,
+      userEmail: identity.email || args.userEmail,
       supplierEmail: supplier.email || "",
       status: "pending", // pending, approved, rejected
-      claimedAt: args.claimedAt,
+      // P1 : horodatage serveur (args.claimedAt client ignoré, conservé pour compat)
+      claimedAt: new Date().toISOString(),
       verifiedAt: undefined,
       verifiedBy: undefined,
       notes: args.justification || "",
-      claimType: args.claimType || "email_verified",
+      claimType,
     });
     
     // Update supplier with pending claim status
@@ -1780,9 +1803,15 @@ export const approveClaim = mutation({
       notes: args.notes || "",
     });
     
-    // Update supplier: assign to the claiming user
+    // Update supplier: assign to the claiming user.
+    // P1 : on assigne le tokenIdentifier du propriétaire (les lookups
+    // "mes fournisseurs" utilisent tokenIdentifier) — claim.userId stocke
+    // l'_id du doc users, d'où la résolution ici. Sans cela, le propriétaire
+    // légitime perdait l'accès à sa fiche après approbation.
+    const claimUser = (await ctx.db.get(claim.userId as any)) as any;
+    const ownerUserId = claimUser?.tokenIdentifier || claim.userId;
     await ctx.db.patch(claim.supplierId, {
-      userId: claim.userId,
+      userId: ownerUserId,
       claimStatus: "approved",
       claimId: args.claimId,
       verified: true,

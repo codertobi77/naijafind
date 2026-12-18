@@ -74,9 +74,10 @@ function ctaButton(label: string, url: string): string {
   </p>`;
 }
 
-/** Lien de désinscription newsletter, personnalisé par destinataire. */
-export function newsletterUnsubscribeUrl(siteUrl: string, email: string): string {
-  return `${siteUrl}/newsletter/unsubscribe?email=${encodeURIComponent(email)}`;
+/** Lien de désinscription newsletter, personnalisé par destinataire (+ jeton P1). */
+export function newsletterUnsubscribeUrl(siteUrl: string, email: string, token?: string): string {
+  const base = `${siteUrl}/newsletter/unsubscribe?email=${encodeURIComponent(email)}`;
+  return token ? `${base}&token=${encodeURIComponent(token)}` : base;
 }
 
 /** Lien de désinscription générique (campagne envoyée en batch : même HTML pour tous). */
@@ -193,6 +194,7 @@ export function newsletterWelcomeTemplate(args: {
   siteUrl: string;
   name?: string;
   email: string;
+  token?: string;
 }): string {
   const body = `
     <p>Bonjour${args.name ? ` ${escapeHtml(args.name)}` : ""},</p>
@@ -208,7 +210,7 @@ export function newsletterWelcomeTemplate(args: {
     title: "Bienvenue dans la newsletter Suji",
     bodyHtml: body,
     siteUrl: args.siteUrl,
-    unsubscribeUrl: newsletterUnsubscribeUrl(args.siteUrl, args.email),
+    unsubscribeUrl: newsletterUnsubscribeUrl(args.siteUrl, args.email, args.token),
   });
 }
 
@@ -217,6 +219,7 @@ export function newsletterWelcomeBackTemplate(args: {
   siteUrl: string;
   name?: string;
   email: string;
+  token?: string;
 }): string {
   const body = `
     <p>Bonjour${args.name ? ` ${escapeHtml(args.name)}` : ""},</p>
@@ -227,7 +230,7 @@ export function newsletterWelcomeBackTemplate(args: {
     title: "Bon retour parmi nous",
     bodyHtml: body,
     siteUrl: args.siteUrl,
-    unsubscribeUrl: newsletterUnsubscribeUrl(args.siteUrl, args.email),
+    unsubscribeUrl: newsletterUnsubscribeUrl(args.siteUrl, args.email, args.token),
   });
 }
 
@@ -258,12 +261,15 @@ export function newsletterCampaignTemplate(args: {
   siteUrl: string;
   subject: string;
   html: string;
+  // P1 : URL personnalisée par destinataire (avec jeton) — l'envoi est
+  // désormais individuel ; le lien générique reste le repli.
+  unsubscribeUrl?: string;
 }): string {
   return wrapLayout({
     title: args.subject,
     bodyHtml: args.html,
     siteUrl: args.siteUrl,
-    unsubscribeUrl: genericUnsubscribeUrl(args.siteUrl),
+    unsubscribeUrl: args.unsubscribeUrl ?? genericUnsubscribeUrl(args.siteUrl),
   });
 }
 

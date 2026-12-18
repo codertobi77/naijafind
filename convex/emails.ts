@@ -10,6 +10,7 @@ import {
   newsletterCampaignTemplate,
   newsletterUnsubscribeTemplate,
   newsletterWelcomeBackTemplate,
+  newsletterUnsubscribeUrl,
   newsletterWelcomeTemplate,
   supplierMessageTemplate,
 } from "./emailTemplates";
@@ -18,8 +19,32 @@ import {
 //   npx convex env set CONTACT_EMAIL suji@olufona.com --prod
 const CONTACT_EMAIL = process.env.CONTACT_EMAIL || "suji@olufona.com";
 
-// Taille maximale d'un lot Resend (limite de l'endpoint batch : 100 envois).
-const BATCH_SIZE = 100;
+/**
+ * P1 : rate-limit inline pour mutations (une mutation ne peut pas appeler
+ * d'action) — check + record via les helpers internes du module rateLimit.
+ * L'identifiant est l'email saisi par le client : contournable par rotation,
+ * mais il borne l'abus simple (spam de formulaires, inscription en masse).
+ */
+async function enforceRateLimitInline(
+  ctx: any,
+  identifier: string,
+  action: string,
+  limit = 5
+) {
+  const result = await ctx.runQuery(internal.rateLimit.checkRateLimitInternal, {
+    identifier,
+    action,
+    limit,
+    windowMinutes: 60,
+  });
+  if (!result.allowed) {
+    throw new Error("Trop de demandes. Veuillez réessayer dans quelques minutes.");
+  }
+  await ctx.runMutation(internal.rateLimit.recordAttemptInternal, {
+    identifier,
+    action,
+  });
+}
 
 /**
  * Email service using Resend
@@ -36,6 +61,10 @@ export const sendContactEmail = mutation({
     type: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    await enforceRateLimitInline(ctx, args.email.toLowerCase().trim(), "contact_email", 5);
+    if (args.message.length > 5000 || args.subject.length > 200 || args.name.length > 200) {
+      throw new Error("Message trop long");
+    }
     // Store contact form submission in database
     const contactId = await ctx.db.insert("contacts", {
       name: args.name,
@@ -95,6 +124,10 @@ export const sendSupplierContactEmail = mutation({
     message: v.string(),
   },
   handler: async (ctx, args) => {
+    await enforceRateLimitInline(ctx, args.senderEmail.toLowerCase().trim(), "supplier_contact_email", 5);
+    if (args.message.length > 5000 || args.subject.length > 200) {
+      throw new Error("Message trop long");
+    }
     // Get supplier details from suppliers table
     const supplier = await ctx.db.get(args.supplierId as Id<"suppliers">);
 
@@ -174,6 +207,8 @@ export const subscribeToNewsletter = mutation({
     // Normalize email
     const normalizedEmail = args.email.toLowerCase().trim();
 
+    await enforceRateLimitInline(ctx, normalizedEmail, "newsletter_subscribe", 5);
+
     // Check if email already exists
     const existing = await ctx.db
       .query("newsletter_subscriptions")
@@ -184,13 +219,15 @@ export const subscribeToNewsletter = mutation({
       if (existing.status === "active") {
         return { success: true, message: "Email already subscribed", alreadySubscribed: true };
       }
-      // Reactivate if previously unsubscribed
+      // Reactivate if previously unsubscribed (nouveau jeton à chaque réactivation)
+      const token = crypto.randomUUID();
       await ctx.db.patch(existing._id, {
         status: "active",
         name: args.name || existing.name,
         sector: args.sector || existing.sector,
         subscribedAt: new Date().toISOString(),
         unsubscribedAt: undefined,
+        token,
       });
 
       // Send welcome back email
@@ -202,6 +239,7 @@ export const subscribeToNewsletter = mutation({
             siteUrl: getSiteUrl(),
             name: args.name,
             email: normalizedEmail,
+            token,
           }),
         });
       } catch (emailError) {
@@ -211,13 +249,15 @@ export const subscribeToNewsletter = mutation({
       return { success: true, message: "Successfully resubscribed", alreadySubscribed: false };
     }
 
-    // Create new subscription
+    // Create new subscription (jeton de désinscription P1)
+    const token = crypto.randomUUID();
     const subscriptionId = await ctx.db.insert("newsletter_subscriptions", {
       email: normalizedEmail,
       name: args.name,
       sector: args.sector,
       status: "active",
       subscribedAt: new Date().toISOString(),
+      token,
     });
 
     // Send welcome email
@@ -229,6 +269,7 @@ export const subscribeToNewsletter = mutation({
           siteUrl: getSiteUrl(),
           name: args.name,
           email: normalizedEmail,
+          token,
         }),
       });
     } catch (emailError) {
@@ -245,6 +286,8 @@ export const subscribeToNewsletter = mutation({
 export const unsubscribeFromNewsletter = mutation({
   args: {
     email: v.string(),
+    // P1 : jeton du lien email — requis quand l'abonnement en possède un
+    token: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const normalizedEmail = args.email.toLowerCase().trim();
@@ -256,6 +299,16 @@ export const unsubscribeFromNewsletter = mutation({
 
     if (!subscription) {
       return { success: false, message: "Email not found" };
+    }
+
+    // P1 : jeton requis quand l'abonnement en possède un (liens reçus par
+    // email). Les anciens abonnements sans jeton restent désinscriptibles
+    // par email seul (compatibilité — résidu documenté).
+    if (subscription.token && args.token !== subscription.token) {
+      return {
+        success: false,
+        message: "Lien de désinscription invalide. Utilisez le lien reçu par email.",
+      };
     }
 
     await ctx.db.patch(subscription._id, {
@@ -316,28 +369,33 @@ export const sendNewsletter = mutation({
       return { success: true, sent: 0, message: "No active subscribers" };
     }
 
-    // Encapsuler le contenu admin dans le layout Suji avec pied de page
-    // de désinscription (lien générique : la page gère la saisie de l'email,
-    // un lien par destinataire étant impossible en envoi par lots).
-    const html = newsletterCampaignTemplate({
-      siteUrl: getSiteUrl(),
-      subject: args.subject,
-      html: args.html,
-    });
-
-    // Envoi par chunks de BATCH_SIZE destinataires (limite Resend batch : 100)
+    // P1 : envoi INDIVIDUEL par destinataire — le lien de désinscription
+    // personnalisé (jeton) exige un HTML par abonné, incompatible avec
+    // l'envoi batch (même HTML pour tous).
     let scheduledCount = 0;
-    for (let i = 0; i < subscribers.length; i += BATCH_SIZE) {
-      const chunk = subscribers.slice(i, i + BATCH_SIZE).map((s) => s.email);
+    for (const subscriber of subscribers) {
+      const html = newsletterCampaignTemplate({
+        siteUrl: getSiteUrl(),
+        subject: args.subject,
+        html: args.html,
+        unsubscribeUrl: newsletterUnsubscribeUrl(
+          getSiteUrl(),
+          subscriber.email,
+          subscriber.token
+        ),
+      });
       try {
-        await ctx.scheduler.runAfter(0, internal.sendEmail.sendEmailBatchAction as any, {
-          to: chunk,
+        await ctx.scheduler.runAfter(0, internal.sendEmail.sendEmailAction as any, {
+          to: subscriber.email,
           subject: args.subject,
           html,
         });
-        scheduledCount += chunk.length;
+        scheduledCount += 1;
       } catch (error) {
-        console.error(`Failed to schedule newsletter batch ${i / BATCH_SIZE}:`, error);
+        console.error(
+          `Failed to schedule newsletter email for subscriber ${subscriber._id}:`,
+          error
+        );
       }
     }
 

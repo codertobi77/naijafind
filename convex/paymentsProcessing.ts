@@ -263,6 +263,28 @@ export const _processMonerooWebhook = internalAction({
         paymentId: payment._id,
         status: "refunded",
       });
+      // P1 : révoquer les avantages achetés par ce paiement (avant : le
+      // remboursement laissait Vitrine/abonnement actifs indéfiniment).
+      try {
+        if (payment.supplierId && payment.type === "featured_upgrade") {
+          await ctx.runMutation(internal.paymentsData._updateSupplierFeatured, {
+            supplierId: payment.supplierId,
+            featured: false,
+          });
+        } else if (payment.supplierId && payment.type === "subscription") {
+          const plan = payment.metadata?.plan;
+          await ctx.runMutation(internal.paymentsData._updateSupplierFeatured, {
+            supplierId: payment.supplierId,
+            featured: plan === "premium" ? false : undefined,
+            clearSubscription: true,
+          });
+        }
+      } catch (revokeError) {
+        console.error(
+          "Échec de révocation des avantages après remboursement :",
+          revokeError
+        );
+      }
       return { success: true, status: "refunded" };
     }
 

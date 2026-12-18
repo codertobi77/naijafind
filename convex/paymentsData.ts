@@ -90,20 +90,28 @@ export const _updatePaymentStatus = internalMutation({
 export const _updateSupplierFeatured = internalMutation({
   args: {
     supplierId: v.id("suppliers"),
-    featured: v.boolean(),
+    // P1 : featured optionnel (les révocations partielles ne le touchent pas)
+    featured: v.optional(v.boolean()),
     featuredUntil: v.optional(v.string()),
     subscriptionPlan: v.optional(v.string()),
     subscriptionExpiresAt: v.optional(v.string()),
+    // P1 : remboursement d'abonnement — efface plan + échéances (patch undefined = suppression du champ)
+    clearSubscription: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<{ success: boolean }> => {
     const update: any = {
-      featured: args.featured,
       updated_at: new Date().toISOString(),
     };
+    if (args.featured !== undefined) update.featured = args.featured;
     if (args.featuredUntil) update.featuredUntil = args.featuredUntil;
     if (args.subscriptionPlan) update.subscriptionPlan = args.subscriptionPlan;
     if (args.subscriptionExpiresAt) {
       update.subscriptionExpiresAt = args.subscriptionExpiresAt;
+    }
+    if (args.clearSubscription) {
+      update.subscriptionPlan = undefined;
+      update.subscriptionExpiresAt = undefined;
+      update.featuredUntil = undefined;
     }
 
     await ctx.db.patch(args.supplierId, update);

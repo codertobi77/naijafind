@@ -24,6 +24,8 @@ export default function NewsletterUnsubscribePage() {
   const { t } = useTranslation();
   const [searchParams] = useSearchParams();
   const emailParam = searchParams.get('email');
+  // P1 : jeton de désinscription présent sur les liens email personnalisés
+  const tokenParam = searchParams.get('token');
 
   const unsubscribeMutation = useMutation(api.emails.unsubscribeFromNewsletter);
 
@@ -34,10 +36,10 @@ export default function NewsletterUnsubscribePage() {
   const [inputError, setInputError] = useState<string | null>(null);
   const autoTriggered = useRef(false);
 
-  const doUnsubscribe = async (email: string) => {
+  const doUnsubscribe = async (email: string, token?: string) => {
     setState('processing');
     try {
-      const result = await unsubscribeMutation({ email });
+      const result = await unsubscribeMutation({ email, token: token || undefined });
       if (result?.success) {
         setState('success');
       } else if (result?.message?.includes('not found')) {
@@ -59,9 +61,9 @@ export default function NewsletterUnsubscribePage() {
       return;
     }
     autoTriggered.current = true;
-    void doUnsubscribe(emailParam);
+    void doUnsubscribe(emailParam, tokenParam || undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [emailParam]);
+  }, [emailParam, tokenParam]);
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();

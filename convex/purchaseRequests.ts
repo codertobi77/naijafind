@@ -796,6 +796,10 @@ export const deletePurchaseRequestsAdmin = mutation({
     if (args.ids.length === 0) {
       return { success: true, deleted: 0 };
     }
+    // P1 : plafond de lot (évite les suppressions massives accidentelles)
+    if (args.ids.length > 200) {
+      throw new Error("Lot trop volumineux (200 demandes maximum par appel)");
+    }
 
     let deleted = 0;
     for (const id of args.ids) {

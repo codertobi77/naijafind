@@ -1,4 +1,4 @@
-import { query, mutation, internalQuery, internalMutation } from "./_generated/server";
+import { query, mutation, internalQuery, internalMutation, internalAction } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
@@ -61,37 +61,40 @@ export const createReview = mutation({
     if (!supplier) {
       throw new Error("Fournisseur non trouvé");
     }
-    
-    // Detect language if comment is provided
-    let detectedLanguage: string | undefined;
-    if (args.comment && args.comment.trim().length > 0) {
-      try {
-        const detectionResult = await ctx.runAction(internal.translation.detectLanguage, {
-          text: args.comment,
-        });
-        detectedLanguage = detectionResult.language;
-      } catch (error) {
-        // Silently fail - language detection is not critical
-        console.error('Language detection failed:', error);
-      }
+
+    // P1 : pas d'auto-avis — le fournisseur ne note pas sa propre fiche.
+    if (supplier.userId === identity.tokenIdentifier) {
+      throw new Error("Vous ne pouvez pas laisser un avis sur votre propre entreprise");
     }
-    
-    // Create review with detected language
+    if (args.comment && args.comment.length > 2000) {
+      throw new Error("L'avis est trop long (2000 caractères maximum)");
+    }
+
+    // Create review. La détection de langue est une action : une mutation ne
+    // peut pas ctx.runAction — elle est planifiée après l'insert (P1, avant
+    // elle échouait toujours en silence ; de plus le champ lu était
+    // `language` alors que detectLanguage renvoie `detectedLanguage`).
     const reviewId = await ctx.db.insert("reviews", {
       supplierId: args.supplierId,
       userId: identity.tokenIdentifier,
       rating: args.rating,
       comment: args.comment,
       status: "published",
-      sourceLanguage: detectedLanguage,
       created_at: new Date().toISOString(),
     });
+
+    if (args.comment && args.comment.trim().length > 0) {
+      await ctx.scheduler.runAfter(0, internal.reviews._detectAndSetReviewLanguage, {
+        reviewId,
+        text: args.comment,
+      });
+    }
     
     // Update supplier rating and review count
     const supplierReviews = await ctx.db
       .query("reviews")
       .withIndex("supplierId", (q) => q.eq("supplierId", args.supplierId))
-      .collect();
+      .take(5000);
     
     const totalReviews = supplierReviews.length;
     const averageRating = totalReviews > 0 
@@ -142,8 +145,22 @@ export const updateReview = mutation({
     const review = await ctx.db.get(args.id);
     if (!review) throw new Error("Avis introuvable");
 
+    // P1 — garde séparée par rôle : l'AUTEUR ne change que le statut de SON
+    // avis ; le FOURNISSEUR destinataire ne fait que répondre (response) ;
+    // un admin peut tout faire. (Avant : le fournisseur pouvait changer le
+    // statut — donc masquer les avis négatifs — et l'auteur était bloqué.)
+    const isAuthor = review.userId === identity.tokenIdentifier;
     const supplier = await ctx.db.query("suppliers").withIndex("userId", (q) => q.eq("userId", identity.tokenIdentifier)).first();
-    if (!supplier || review.supplierId !== (supplier._id as unknown as string)) throw new Error("Accès refusé");
+    const isSupplierOwner = !!supplier && review.supplierId === (supplier._id as unknown as string);
+    const callerUser = await ctx.db.query("users").withIndex("email", (q) => q.eq("email", identity.email ?? "")).first();
+    const isAdmin = !!callerUser && (callerUser.is_admin === true || callerUser.user_type === "admin");
+    if (!isAuthor && !isSupplierOwner && !isAdmin) throw new Error("Accès refusé");
+    if (!isAdmin && !isAuthor && args.status !== undefined && args.status !== review.status) {
+      throw new Error("Accès refusé");
+    }
+    if (!isAdmin && !isSupplierOwner && args.response !== undefined && args.response !== review.response) {
+      throw new Error("Accès refusé");
+    }
 
     await ctx.db.patch(args.id, {
       status: args.status ?? review.status,
@@ -154,7 +171,7 @@ export const updateReview = mutation({
     if (args.status) {
       const supplierReviews = await ctx.db
         .query("reviews")
-        .withIndex("supplierId", (q) => q.eq("supplierId", supplier._id as unknown as string))
+        .withIndex("supplierId", (q) => q.eq("supplierId", review.supplierId))
         .take(1000);
       
       const publishedReviews = supplierReviews.filter(r => r.status !== "deleted");
@@ -163,7 +180,7 @@ export const updateReview = mutation({
         ? publishedReviews.reduce((sum, r) => sum + r.rating, 0) / totalReviews
         : 0;
       
-      await ctx.db.patch(supplier._id as any, {
+      await ctx.db.patch(review.supplierId as any, {
         rating: averageRating,
         reviews_count: BigInt(totalReviews),
       });
@@ -182,15 +199,22 @@ export const deleteReview = mutation({
     const review = await ctx.db.get(id);
     if (!review) throw new Error("Avis introuvable");
 
-    const supplier = await ctx.db.query("suppliers").withIndex("userId", (q) => q.eq("userId", identity.tokenIdentifier)).first();
-    if (!supplier || review.supplierId !== (supplier._id as unknown as string)) throw new Error("Accès refusé");
+    // P1 : seul l'auteur (ou un admin) supprime SON avis. Le fournisseur
+    // destinataire ne peut plus supprimer les avis clients le concernant.
+    const isAuthor = review.userId === identity.tokenIdentifier;
+    if (!isAuthor) {
+      const callerUser = await ctx.db.query("users").withIndex("email", (q) => q.eq("email", identity.email ?? "")).first();
+      if (!callerUser?.is_admin && callerUser?.user_type !== "admin") {
+        throw new Error("Accès refusé");
+      }
+    }
 
     await ctx.db.delete(id);
-    
+
     // Update supplier rating and review count
     const supplierReviews = await ctx.db
       .query("reviews")
-      .withIndex("supplierId", (q) => q.eq("supplierId", supplier._id as unknown as string))
+      .withIndex("supplierId", (q) => q.eq("supplierId", review.supplierId))
       .take(1000);
     
     const publishedReviews = supplierReviews.filter(r => r.status !== "deleted");
@@ -199,13 +223,48 @@ export const deleteReview = mutation({
       ? publishedReviews.reduce((sum, r) => sum + r.rating, 0) / totalReviews
       : 0;
     
-    await ctx.db.patch(supplier._id as any, {
+    await ctx.db.patch(review.supplierId as any, {
       rating: averageRating,
       reviews_count: BigInt(totalReviews),
     });
-    
+
     return { success: true };
   }
+});
+
+/**
+ * P1 : détection de langue planifiée depuis createReview (une mutation ne
+ * peut pas appeler d'action). detectLanguage renvoie `detectedLanguage`.
+ * Best-effort : échec silencieux loggé, l'avis reste publié sans langue.
+ */
+export const _detectAndSetReviewLanguage = internalAction({
+  args: { reviewId: v.id("reviews"), text: v.string() },
+  handler: async (ctx, args) => {
+    try {
+      const detection = await ctx.runAction(internal.translation.detectLanguage, {
+        text: args.text,
+      });
+      const language = (detection as any)?.detectedLanguage as string | undefined;
+      if (language) {
+        await ctx.runMutation(internal.reviews._setReviewLanguage, {
+          reviewId: args.reviewId,
+          language,
+        });
+      }
+    } catch (error) {
+      console.error("Language detection failed:", error);
+    }
+  },
+});
+
+export const _setReviewLanguage = internalMutation({
+  args: { reviewId: v.id("reviews"), language: v.string() },
+  handler: async (ctx, args) => {
+    const review = await ctx.db.get(args.reviewId);
+    if (review) {
+      await ctx.db.patch(args.reviewId, { sourceLanguage: args.language });
+    }
+  },
 });
 
 // ==========================================

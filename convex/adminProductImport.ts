@@ -684,6 +684,40 @@ export const _deleteProductsBatch = internalMutation({
  * WARNING: Destructive operation - use with caution!
  * Also clears related productSupplierCandidates
  */
+/**
+ * P1 : batches paginés pour la phase 2 de clearAllProductsCLI (une action
+ * n'a pas ctx.db — l'ancien code direct échouait toujours, catché en silence).
+ */
+export const _getCandidateIdsBatch = internalQuery({
+  args: {
+    limit: v.number(),
+    cursor: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const res = await ctx.db
+      .query("productSupplierCandidates")
+      .paginate({ cursor: args.cursor ?? null, numItems: Math.min(args.limit, 500) });
+    return {
+      ids: res.page.map((c) => c._id),
+      nextCursor: res.continueCursor,
+      hasMore: !res.isDone,
+      count: res.page.length,
+    };
+  },
+});
+
+export const _deleteCandidatesBatch = internalMutation({
+  args: { ids: v.array(v.id("productSupplierCandidates")) },
+  handler: async (ctx, args) => {
+    let deleted = 0;
+    for (const id of args.ids) {
+      await ctx.db.delete(id);
+      deleted++;
+    }
+    return { deleted };
+  },
+});
+
 export const clearAllProductsCLI = internalAction({
   args: {
     confirm: v.optional(v.string()), // Must be "DELETE_ALL" to confirm
@@ -729,15 +763,29 @@ export const clearAllProductsCLI = internalAction({
       console.log(`Batch ${attempts}: Deleted ${batch.count} products (total: ${productsDeleted})`);
     }
 
-    // Phase 2: Clear productSupplierCandidates (optional cleanup)
+    // Phase 2: Clear productSupplierCandidates (par batches paginés, P1)
     try {
-      const candidates = await ctx.db.query("productSupplierCandidates").take(10000);
-      for (const c of candidates) {
-        await ctx.db.delete(c._id);
-        candidatesDeleted++;
+      let candidateCursor: string | null = null;
+      let candidateHasMore = true;
+      let candidateAttempts = 0;
+      while (candidateHasMore && candidateAttempts < MAX_ATTEMPTS) {
+        candidateAttempts++;
+        const batch = await ctx.runQuery(
+          internal.adminProductImport._getCandidateIdsBatch,
+          { limit: 256, cursor: candidateCursor || undefined }
+        );
+        if (batch.ids.length > 0) {
+          const result = await ctx.runMutation(
+            internal.adminProductImport._deleteCandidatesBatch,
+            { ids: batch.ids }
+          );
+          candidatesDeleted += result.deleted;
+        }
+        candidateCursor = batch.nextCursor;
+        candidateHasMore = batch.hasMore;
       }
     } catch (e) {
-      // Table may not exist or be empty
+      console.error("Phase 2 clearAllProductsCLI (candidats) échouée:", e);
     }
 
     return {

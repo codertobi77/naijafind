@@ -78,6 +78,22 @@
 - [ ] Bulk admin bornés (`deletePurchaseRequestsAdmin`, `sendBulkNotification`)
 - [ ] Déploiement unique : aligner/supprimer Netlify (`dist`), PM2 (`dist`), `nginx.conf` (`suji.com`) sur Docker/`out/` ; CSP + HSTS nginx (+ héritage `location`) ; `USER` non-root ; pinner les images
 
+### Suivi P1 (2026-12-18) — lot « bugs runtime + sécurité P1 » ✅
+
+- **`ctx.db` en *action* éliminé partout** (0 erreur `tsc` de ce type) : aides `internalQuery` dédiées dans `productTranslation` (`_getProductById`), `productSourcing` (`_getRecomputeContext`), `quoteRequests` (`_collectQuoteStats` + contrôle d'accès fournisseur sur les stats), `searchNative` (`_listCategories`), `adminProductImport` (phase 2 de `clearAllProductsCLI` réécrite en batches paginés).
+- **Reviews** : détection de langue planifiée (`_detectAndSetReviewLanguage`, champ `detectedLanguage` corrigé — il était lu comme `language`) ; garde séparée auteur/statut vs fournisseur/réponse vs admin ; suppression réservée auteur/admin ; anti auto-avis ; commentaire ≤ 2000 car.
+- **Recherche** : curseurs réellement exploités (`paginate`) dans `_getProductsBatch`/`_getSuppliersBatch` + boucles de collecte des appelants (avant : 1er batch de 500 effectif, le reste du corpus invisible) ; filtre suggestions catégories corrigé (`|| is_active` retournait 3 catégories arbitraires).
+- **Dashboard** : compteurs exhaustifs par pagination (avant : tronqués à 500).
+- **Paiements** : révocation Vitrine/abonnement au remboursement (`_updateSupplierFeatured` : `featured` optionnel + `clearSubscription`) ; HMAC webhook comparé à temps constant.
+- **Claims** : preuve d'email réelle (`email_verified` ⇒ email Clerk == email entreprise ; `manual_review` inchangé), refus des doublons pending, `claimedAt` serveur, approbation assignant le `tokenIdentifier` (avant : `_id` users, qui cassait les lookups du propriétaire).
+- **Rate-limit** : formulaires publics (`contact_email`, `supplier_contact_email`, `newsletter_subscribe` — inline check+record car une mutation ne peut pas appeler d'action) et traductions DeepL (par sujet, bucket invité large, textes ≤ 10 000 car, logs de contenu supprimés) ; cron quotidien de purge `rate_limit_attempts` (> 24h).
+- **Newsletter** : jeton de désinscription par abonné (schéma + génération/réactivation, liens welcome/campagne personnalisés, envoi individuel au lieu du batch, exigence du jeton quand présent ; les anciens abonnements sans jeton restent désinscriptibles par email seul). Plafonds bulk admin : suppressions ≤ 200/lot, notifications ≤ 500/lot.
+- **Stats** : `convex/stats.ts` et `convex/statsCron.ts` **supprimés** (table fantôme, 0 appelant) + crons commentés retirés ; `statsOptimized.ts` reste l'implémentation unique.
+- **Infra** : CSP + HSTS + Permissions-Policy dans `nginx-docker.conf` et `nginx.conf`, redéclarés dans les `location` statiques (héritage nginx), `X-XSS-Protection` retiré, pages d'erreur 500 → `index.html`.
+- **Vérifié** : `tsc` 664 → **515** (0 erreur `ctx.db`/`runAction` ; le reste est pré-existant), build ✅, tests 45/45 ✅, déployé dev + prod, sondes `convex run` OK (suggestions, recherche sur corpus complet, traduction, jeton newsletter refusé sans jeton, `stats:*` introuvable).
+
+**P1 différée (lot suivant)** : unification des 5 implémentations de recherche + `searchIndex` au schéma ; validation généralisée (bornes de longueur/prix partout, statuts en unions littérales, FK en `v.id()` cohérentes) ; nettoyage des déploiements morts (Netlify `dist`, PM2 `dist`, `nginx.conf` racine `dist`/`suji.com`) au profit du couple Docker + Vercel ; passage nginx en utilisateur non-root/port 8080 (non testé : daemon Docker inaccessible depuis cette session — les workers tournent déjà sous l'utilisateur `nginx`) ; nettoyage UI du bouton « supprimer un avis » du dashboard fournisseur (désormais réservé auteur/admin) ; backfill des jetons pour les anciens abonnés newsletter.
+
 ## 4. P2 — Qualité et dette
 
 - [ ] Extraire les god components (admin/dashboard/search/supplier), dédupliquer uploads ×4 et hooks recherche

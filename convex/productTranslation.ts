@@ -1,4 +1,4 @@
-import { mutation, action, query, internalMutation } from "./_generated/server";
+import { mutation, action, query, internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -88,6 +88,15 @@ export const _upsertProductTranslation = internalMutation({
  * Action: Translate a single product field using DeepL
  * Call this to explicitly translate product content
  */
+/**
+ * P1 : lecture du produit pour les actions de traduction (une action n'a pas
+ * ctx.db — toutes les lectures passent par des internalQueries).
+ */
+export const _getProductById = internalQuery({
+  args: { productId: v.id("products") },
+  handler: async (ctx, args) => await ctx.db.get(args.productId),
+});
+
 export const translateProductField = action({
   args: {
     productId: v.id("products"),
@@ -104,7 +113,9 @@ export const translateProductField = action({
     }
 
     // Get product
-    const product = await ctx.db.get(args.productId);
+    const product = await ctx.runQuery(internal.productTranslation._getProductById, {
+      productId: args.productId,
+    });
     if (!product) {
       return { success: false, error: "Product not found" };
     }
@@ -187,7 +198,9 @@ export const translateProduct = action({
     }
 
     // Get product
-    const product = await ctx.db.get(args.productId);
+    const product = await ctx.runQuery(internal.productTranslation._getProductById, {
+      productId: args.productId,
+    });
     if (!product) {
       return { success: false, error: "Product not found" };
     }

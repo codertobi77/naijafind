@@ -74,30 +74,38 @@ export const _getProductsBatch = internalQuery({
   },
   handler: async (ctx, args) => {
     const batchSize = Math.min(args.batchSize, 500);
-    
-    let query = ctx.db.query("products");
-    
-    if (args.category && args.category.trim()) {
-      query = query.withIndex("category", q => q.eq("category", args.category!));
-    }
-    
-    const products = await query.take(batchSize);
-    
-    return products.map(p => ({
-      _id: p._id,
-      name: p.name,
-      description: p.description,
-      shortDescription: p.shortDescription,
-      price: p.price,
-      stock: p.stock,
-      status: p.status,
-      category: p.category,
-      keywords: p.keywords,
-      images: p.images,
-      supplierId: p.supplierId,
-      isSearchable: p.isSearchable,
-      created_at: p.created_at,
-    }));
+
+    // P1 : vraie pagination par curseur (avant : take() ignorait le curseur,
+    // la recherche ne voyait que le premier batch).
+    const baseQuery =
+      args.category && args.category.trim()
+        ? ctx.db.query("products").withIndex("category", (q) => q.eq("category", args.category!))
+        : ctx.db.query("products");
+
+    const result = await baseQuery.paginate({
+      cursor: args.cursor ?? null,
+      numItems: batchSize,
+    });
+
+    return {
+      products: result.page.map((p) => ({
+        _id: p._id,
+        name: p.name,
+        description: p.description,
+        shortDescription: p.shortDescription,
+        price: p.price,
+        stock: p.stock,
+        status: p.status,
+        category: p.category,
+        keywords: p.keywords,
+        images: p.images,
+        supplierId: p.supplierId,
+        isSearchable: p.isSearchable,
+        created_at: p.created_at,
+      })),
+      continueCursor: result.continueCursor,
+      isDone: result.isDone,
+    };
   },
 });
 
@@ -131,12 +139,20 @@ export const searchProductsNative = action({
     const keywords = extractSearchKeywords(searchQuery);
     const hasQuery = searchQuery.length > 0;
 
-    // Fetch products in batches
+    // Fetch products in batches (P1 : boucle par curseur, avant un seul
+    // take(500) effectif tronquait le corpus)
     const BATCH_SIZE = 1000;
-    const rawProducts = await ctx.runQuery(
-      internal.searchNative._getProductsBatch,
-      { category: args.category, batchSize: BATCH_SIZE }
-    );
+    const rawProducts: any[] = [];
+    let productsCursor: string | undefined = undefined;
+    for (let page = 0; page < 20; page++) {
+      const batch = await ctx.runQuery(
+        internal.searchNative._getProductsBatch,
+        { category: args.category, batchSize: BATCH_SIZE, cursor: productsCursor }
+      );
+      rawProducts.push(...batch.products);
+      if (batch.isDone) break;
+      productsCursor = batch.continueCursor;
+    }
 
     type ScoredProduct = {
       _id: string;
@@ -288,18 +304,22 @@ export const _getSuppliersBatch = internalQuery({
   },
   handler: async (ctx, args) => {
     const batchSize = Math.min(args.batchSize, 500);
-    
-    let query = ctx.db.query("suppliers").withIndex("approved", q => q.eq("approved", true));
-    
-    if (args.category && args.category.trim()) {
-      query = ctx.db.query("suppliers").withIndex("approved_category", q => 
-        q.eq("approved", true).eq("category", args.category!)
-      );
-    }
-    
-    const suppliers = await query.take(batchSize);
-    
-    return suppliers.map(s => ({
+
+    // P1 : vraie pagination par curseur (avant : take() ignorait le curseur).
+    const baseQuery =
+      args.category && args.category.trim()
+        ? ctx.db.query("suppliers").withIndex("approved_category", (q) =>
+            q.eq("approved", true).eq("category", args.category!)
+          )
+        : ctx.db.query("suppliers").withIndex("approved", (q) => q.eq("approved", true));
+
+    const result = await baseQuery.paginate({
+      cursor: args.cursor ?? null,
+      numItems: batchSize,
+    });
+
+    return {
+      suppliers: result.page.map(s => ({
       _id: s._id,
       business_name: s.business_name,
       description: s.description,
@@ -321,7 +341,10 @@ export const _getSuppliersBatch = internalQuery({
       latitude: s.latitude,
       longitude: s.longitude,
       created_at: s.created_at,
-    }));
+      })),
+      continueCursor: result.continueCursor,
+      isDone: result.isDone,
+    };
   },
 });
 
@@ -355,12 +378,19 @@ export const searchSuppliersNative = action({
     const keywords = extractSearchKeywords(searchQuery);
     const hasQuery = searchQuery.length > 0;
 
-    // Fetch suppliers
+    // Fetch suppliers (P1 : boucle par curseur, cf. _getProductsBatch)
     const BATCH_SIZE = 1000;
-    const rawSuppliers = await ctx.runQuery(
-      internal.searchNative._getSuppliersBatch,
-      { category: args.category, batchSize: BATCH_SIZE }
-    );
+    const rawSuppliers: any[] = [];
+    let suppliersCursor: string | undefined = undefined;
+    for (let page = 0; page < 20; page++) {
+      const batch = await ctx.runQuery(
+        internal.searchNative._getSuppliersBatch,
+        { category: args.category, batchSize: BATCH_SIZE, cursor: suppliersCursor }
+      );
+      rawSuppliers.push(...batch.suppliers);
+      if (batch.isDone) break;
+      suppliersCursor = batch.continueCursor;
+    }
 
     type ScoredSupplier = {
       _id: string;
@@ -538,6 +568,14 @@ export const combinedSearch = action({
 /**
  * Get search suggestions based on query prefix
  */
+/**
+ * P1 : catégories pour les suggestions (une action n'a pas ctx.db).
+ */
+export const _listCategories = internalQuery({
+  args: {},
+  handler: async (ctx) => await ctx.db.query("categories").take(500),
+});
+
 export const getSearchSuggestions = action({
   args: {
     q: v.string(),
@@ -557,7 +595,7 @@ export const getSearchSuggestions = action({
 
     // Search products for name matches
     if (type === "all" || type === "products") {
-      const products = await ctx.runQuery(
+      const { products } = await ctx.runQuery(
         internal.searchNative._getProductsBatch,
         { batchSize: 200 }
       );
@@ -576,7 +614,7 @@ export const getSearchSuggestions = action({
 
     // Search suppliers
     if (type === "all" || type === "suppliers") {
-      const suppliers = await ctx.runQuery(
+      const { suppliers } = await ctx.runQuery(
         internal.searchNative._getSuppliersBatch,
         { batchSize: 200 }
       );
@@ -593,10 +631,12 @@ export const getSearchSuggestions = action({
       suggestions.push(...supplierMatches);
     }
 
-    // Get matching categories
-    const categories = await ctx.db.query("categories").collect();
+    // Get matching categories (P1 : via internalQuery + filtre corrigé —
+    // le `|| is_active` précédent retournait les 3 premières catégories
+    // actives quelle que soit la requête)
+    const categories = await ctx.runQuery(internal.searchNative._listCategories, {});
     const categoryMatches = categories
-      .filter(c => c.name?.toLowerCase().includes(query) || c.is_active !== false)
+      .filter(c => c.name?.toLowerCase().includes(query) && c.is_active !== false)
       .slice(0, 3)
       .map(c => ({
         text: c.name,

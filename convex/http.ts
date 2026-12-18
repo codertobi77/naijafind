@@ -369,7 +369,14 @@ http.route({
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
 
-    if (expected !== signature.trim().toLowerCase()) {
+    // Comparaison à temps constant (P1) : pas de fuite par timing sur le HMAC.
+    const provided = signature.trim().toLowerCase();
+    const signatureMatches =
+      provided.length === expected.length &&
+      provided
+        .split("")
+        .reduce((acc, ch, i) => acc | (ch.charCodeAt(0) ^ expected.charCodeAt(i)), 0) === 0;
+    if (!signatureMatches) {
       return new Response(
         JSON.stringify({ success: false, error: "Signature invalide" }),
         {

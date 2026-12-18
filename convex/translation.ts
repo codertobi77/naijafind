@@ -1,5 +1,21 @@
 import { action } from "./_generated/server";
 import { v } from "convex/values";
+import { internal } from "./_generated/api";
+
+/**
+ * P1 : rate-limit des traductions (quota DeepL partagé, autrefois illimité
+ * et sans authentification). Bucket par sujet Clerk si connecté ; bucket
+ * partagé large pour les invités (mutualisé entre visiteurs).
+ */
+async function enforceTranslationRateLimit(ctx: any) {
+  const identity = await ctx.auth.getUserIdentity();
+  await ctx.runAction(internal.rateLimit.enforceRateLimit, {
+    identifier: identity?.subject ?? "anonymous",
+    action: "translation",
+    limit: identity ? 300 : 1000,
+    windowMinutes: 60,
+  });
+}
 
 /**
  * DeepL API response type
@@ -59,6 +75,10 @@ export const translateText = action({
     sourceLang: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    await enforceTranslationRateLimit(ctx);
+    if (args.text.length > 10000) {
+      return { success: false, error: "Text too long", translatedText: null };
+    }
     const DEEPL_API_KEY = process.env.DEEPL_API_KEY;
 
     if (!DEEPL_API_KEY) {
@@ -76,22 +96,12 @@ export const translateText = action({
       ? DEEPL_SOURCE_LANG_MAP[args.sourceLang]
       : undefined;
 
-    console.log("DeepL translate request:", {
-      text: args.text?.substring(0, 50),
-      targetLang: args.targetLang,
-      deeplTargetLang,
-      sourceLang: args.sourceLang,
-      deeplSourceLang,
-    });
-
     try {
       const requestBody = {
         text: [args.text],
         target_lang: deeplTargetLang,
         ...(deeplSourceLang && { source_lang: deeplSourceLang }),
       };
-
-      console.log("DeepL request body:", JSON.stringify(requestBody));
 
       const response = await fetch("https://api-free.deepl.com/v2/translate", {
         method: "POST",
@@ -149,6 +159,10 @@ export const translateBatch = action({
     sourceLang: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    await enforceTranslationRateLimit(ctx);
+    if (args.texts.length > 100 || args.texts.some((t) => t.length > 10000)) {
+      return { success: false, error: "Batch too large", translations: null };
+    }
     const DEEPL_API_KEY = process.env.DEEPL_API_KEY;
 
     if (!DEEPL_API_KEY) {
@@ -219,6 +233,10 @@ export const detectLanguage = action({
     text: v.string(),
   },
   handler: async (ctx, args) => {
+    await enforceTranslationRateLimit(ctx);
+    if (args.text.length > 10000) {
+      return { success: false, error: "Text too long", detectedLanguage: null };
+    }
     const DEEPL_API_KEY = process.env.DEEPL_API_KEY;
 
     if (!DEEPL_API_KEY) {
