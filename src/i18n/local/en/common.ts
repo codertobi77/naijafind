@@ -301,6 +301,7 @@ export const common = {
   "payment.xpress_success_step2": "Our SUJI team will guide you in comparing the offers and choosing the best supplier.",
   "payment.xpress_cancelled_title": "Payment cancelled",
   "payment.xpress_cancelled_message": "Your request has still been registered in Normal mode (processing within 1 to 2 weeks). You can retry Xpress for this same request to get priority processing within 72 business hours.",
+  "payment.xpress_failed_no_request_message": "Your request was not published: no payment was taken. Retry the Xpress payment to publish your request — priority processing within 48-72h once confirmed.",
   "payment.xpress_retry": "Retry Xpress — 15,000 FCFA",
   "payment.xpress_retrying": "Redirecting to payment...",
   "payment.back_to_form": "Back to the form",

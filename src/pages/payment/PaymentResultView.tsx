@@ -50,8 +50,9 @@ export function PaymentResultView({ outcome }: { outcome: 'success' | 'failed' }
   );
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // Flux « Xpress direct » (xpress_new) : réessai du paiement pour la demande
-  // créée en Normal au fallback d'annulation.
+  // Flux « Xpress direct » (xpress_new) : réessai du paiement après
+  // annulation/échec — aucune demande n'a été créée (option gratuite
+  // supprimée), le réessai relance un checkout depuis le payload stocké.
   const retryXpressCheckout = useAction(api.payments.retryXpressCheckout);
   const [isRetrying, setIsRetrying] = useState(false);
 
@@ -94,9 +95,9 @@ export function PaymentResultView({ outcome }: { outcome: 'success' | 'failed' }
   }, [paymentId, verifyPaymentPublic]);
 
   /**
-   * Flux « Xpress direct » annulé : réessayer le Xpress pour la MÊME demande
-   * (enregistrée en Normal au fallback) — nouveau checkout xpress_upgrade
-   * puis redirection immédiate vers Moneroo.
+   * Flux « Xpress direct » annulé : réessayer le paiement — nouveau checkout
+   * (xpress_new depuis le payload stocké, ou xpress_upgrade pour les anciennes
+   * demandes legacy) puis redirection immédiate vers Moneroo.
    */
   const handleRetryXpress = useCallback(async () => {
     if (!paymentId) return;
@@ -254,9 +255,10 @@ export function PaymentResultView({ outcome }: { outcome: 'success' | 'failed' }
             </>
           )}
 
-          {state.kind === 'failed' && state.type === 'xpress_new' && state.requestId && (
-            // Flux « Xpress direct » annulé/échoué : la demande a tout de même
-            // été enregistrée en Normal (fallback au traitement du paiement).
+          {state.kind === 'failed' && state.type === 'xpress_new' && (
+            // Flux « Xpress direct » annulé/échoué : depuis la suppression de
+            // l'option gratuite, aucune demande n'est créée sans paiement
+            // confirmé (les anciennes demandes legacy en Normal ont un requestId).
             <>
               <div className="w-20 h-20 bg-amber-100 rounded-full flex items-center justify-center mx-auto mb-6">
                 <XCircle className="w-10 h-10 text-amber-600" />
@@ -265,7 +267,9 @@ export function PaymentResultView({ outcome }: { outcome: 'success' | 'failed' }
                 {t('payment.xpress_cancelled_title', 'Paiement annulé')}
               </h2>
               <p className="text-gray-600 mb-6">
-                {t('payment.xpress_cancelled_message', 'Votre demande a tout de même été enregistrée en mode Normal (traitement sous 1 à 2 semaines). Vous pouvez réessayer le Xpress pour cette même demande afin de bénéficier du traitement prioritaire sous 72 heures ouvrées.')}
+                {state.requestId
+                  ? t('payment.xpress_cancelled_message', 'Votre demande a tout de même été enregistrée en mode Normal (traitement sous 1 à 2 semaines). Vous pouvez réessayer le Xpress pour cette même demande afin de bénéficier du traitement prioritaire sous 72 heures ouvrées.')
+                  : t('payment.xpress_failed_no_request_message', 'Votre demande n\'a pas été publiée : aucun paiement n\'a été encaissé. Réessayez le paiement Xpress pour publier votre demande — traitement prioritaire sous 48-72h dès confirmation.')}
               </p>
               {state.requestNumber != null && (
                 <div className="mb-6 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-left">
@@ -305,7 +309,7 @@ export function PaymentResultView({ outcome }: { outcome: 'success' | 'failed' }
             </>
           )}
 
-          {state.kind === 'failed' && !(state.type === 'xpress_new' && state.requestId) && (
+          {state.kind === 'failed' && state.type !== 'xpress_new' && (
             <>
               <div className="w-20 h-20 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-6">
                 <XCircle className="w-10 h-10 text-red-600" />

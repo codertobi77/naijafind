@@ -23,23 +23,23 @@ import { fetchMonerooVerification, mapMonerooStatus, getSiteUrl } from "./monero
 import { xpressGuestReceiptTemplate } from "./emailTemplates";
 
 /**
- * Créer la demande d'achat portée par un paiement « xpress_new » (flux
- * « Xpress direct » : checkout AVANT création) puis notifier les
- * fournisseurs correspondants (best-effort, comme createPurchaseRequest).
- * Fonction simple (pas une fonction Convex) : appelée par
- * fulfillSuccessfulPayment (paiement confirmé → 'xpress') et par le passage
- * failed de _processMonerooWebhook (annulation → fallback 'normal').
+ * Créer la demande d'achat portée par un paiement « xpress_new » confirmé
+ * (flux « Xpress direct » : checkout AVANT création) puis notifier les
+ * fournisseurs correspondants (best-effort).
+ * Fonction simple (pas une fonction Convex) : appelée uniquement par
+ * fulfillSuccessfulPayment, donc uniquement sur paiement confirmé — l'option
+ * gratuite (« Normal ») a été supprimée le 2026-12-18, un paiement annulé ou
+ * échoué ne crée aucune demande.
  * L'idempotence est garantie par la mutation cible (garde sur
  * payment.purchaseRequestId).
  */
 async function createRequestFromXpressPayment(
   ctx: GenericActionCtx<DataModel>,
-  payment: Doc<"payments">,
-  processingOption: "normal" | "xpress"
+  payment: Doc<"payments">
 ): Promise<void> {
   const created = await ctx.runMutation(
     internal.purchaseRequests._createRequestFromXpressPayment,
-    { paymentId: payment._id, processingOption }
+    { paymentId: payment._id }
   );
   if (!created.success || !created.requestId) {
     console.error(
@@ -180,7 +180,7 @@ async function fulfillSuccessfulPayment(
       // Flux « Xpress direct » : la demande n'existait PAS avant le paiement —
       // c'est ici qu'elle est créée, en Xpress (payée). Le payload du
       // formulaire vient du doc payments (metadata.payload).
-      await createRequestFromXpressPayment(ctx, payment, "xpress");
+      await createRequestFromXpressPayment(ctx, payment);
 
       // Reçu email pour les invités (Xpress payé sans compte) : ils n'ont
       // ni notification in-app ni page de suivi — le reçu email est leur
@@ -311,17 +311,11 @@ export const _processMonerooWebhook = internalAction({
 
     if (newStatus === "completed") {
       await fulfillSuccessfulPayment(ctx, payment);
-    } else if (
-      newStatus === "failed" &&
-      payment.type === "xpress_new" &&
-      !payment.purchaseRequestId
-    ) {
-      // Flux « Xpress direct » : paiement annulé/échoué → la demande est quand
-      // même enregistrée en option Normal. Couvre le webhook payment.cancelled/
-      // payment.failed ET la re-vérification au retour utilisateur (la création
-      // est idempotente via la garde purchaseRequestId).
-      await createRequestFromXpressPayment(ctx, payment, "normal");
     }
+    // Paiement échoué/annulé (y compris xpress_new) : AUCUNE demande créée.
+    // L'option gratuite (« Normal ») a été supprimée le 2026-12-18 ; le payload
+    // reste stocké sur le doc payments pour permettre un réessai du paiement
+    // (retryXpressCheckout, convex/payments.ts).
 
     return { success: true, status: newStatus };
   },

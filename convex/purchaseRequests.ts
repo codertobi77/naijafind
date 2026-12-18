@@ -1,67 +1,10 @@
-import { mutation, query, internalQuery, internalMutation, action } from "./_generated/server";
+import { mutation, query, internalQuery, internalMutation } from "./_generated/server";
 import { v } from "convex/values";
-import { internal } from "./_generated/api";
 // Type-only : annotations de retour des fonctions internes ajoutées
 // (module paiements) — casse la boucle d'inférence TS7022/TS2589.
 import type { Doc, Id } from "./_generated/dataModel";
 import { isNotifiableUserId } from "./notificationUtils";
 import { XPRESS_PRICING, XPRESS_COMMISSION_RATE } from "./pricing";
-
-/**
- * Internal: Create purchase request (called from action)
- */
-export const _createPurchaseRequest = internalMutation({
-  args: {
-    description: v.string(),
-    quantity: v.number(),
-    unit: v.string(),
-    whatsapp: v.string(),
-    attachment: v.optional(v.string()),
-    processingOption: v.optional(v.union(v.literal('normal'), v.literal('xpress'))),
-    userId: v.string(),
-  },
-  handler: async (
-    ctx,
-    args
-  ): Promise<{ requestId: Id<"purchaseRequests">; requestNumber: number }> => {
-    const now = new Date().toISOString();
-    // Normal par défaut : les anciens appelants (sans l'argument) restent rétro-compatibles.
-    const processingOption = args.processingOption ?? 'normal';
-    // Échéance de traitement calculée côté serveur : +72h (xpress) ou +14 jours
-    // (normal — délai affiché « 1 à 2 semaines »).
-    const expectedResponseAt = new Date(
-      Date.now() +
-        (processingOption === 'xpress'
-          ? 72 * 60 * 60 * 1000
-          : 14 * 24 * 60 * 60 * 1000)
-    ).toISOString();
-
-    // N° de suivi séquentiel : max des numéros existants + 1 via l'index
-    // (les documents antérieurs sans numéro sont exclus de l'index).
-    const lastNumbered = await ctx.db
-      .query("purchaseRequests")
-      .withIndex("requestNumber", (q) => q.gte("requestNumber", 1))
-      .order("desc")
-      .first();
-    const requestNumber = (lastNumbered?.requestNumber ?? 0) + 1;
-
-    const requestId = await ctx.db.insert("purchaseRequests", {
-      description: args.description,
-      quantity: args.quantity,
-      unit: args.unit,
-      whatsapp: args.whatsapp,
-      attachment: args.attachment,
-      requestNumber,
-      processingOption,
-      expectedResponseAt,
-      status: 'pending',
-      userId: args.userId,
-      createdAt: now,
-      updatedAt: now,
-    });
-    return { requestId, requestNumber };
-  },
-});
 
 /**
  * Internal: Create notification (called from action)
@@ -195,19 +138,19 @@ export const _markRequestAsXpress = internalMutation({
 /**
  * Internal: Créer la demande d'achat portée par un paiement « xpress_new »
  * (flux « Xpress direct » : checkout Moneroo AVANT toute création de demande).
- * Appelée par le module paiements :
- *   - paiement confirmé  → processingOption 'xpress' (fulfillSuccessfulPayment) ;
- *   - paiement annulé/échoué → processingOption 'normal' (fallback : la demande
- *     est quand même enregistrée, l'utilisateur pourra réessayer le Xpress).
+ * Appelée uniquement après confirmation du paiement (fulfillSuccessfulPayment).
+ * Depuis le 2026-12-18, l'option gratuite (« Normal ») est supprimée : toute
+ * demande est créée payée, en Xpress — un paiement annulé/échoué ne crée
+ * AUCUNE demande (l'utilisateur peut réessayer le paiement).
  *
  * Idempotent : sans effet si le paiement est déjà lié à une demande
  * (purchaseRequestId posé) — protège du double appel webhook + page de retour.
- * La mutation est transactionnelle : insert demande + lien paiement insécables.
+ * La mutation est transactionnelle : insert demande + lien paiement + commission
+ * insécables.
  */
 export const _createRequestFromXpressPayment = internalMutation({
   args: {
     paymentId: v.id("payments"),
-    processingOption: v.string(), // 'normal' | 'xpress' — contrôlé par l'appelant interne
   },
   handler: async (
     ctx,
@@ -274,16 +217,12 @@ export const _createRequestFromXpressPayment = internalMutation({
       return { success: false, reason: "invalid_payload" as const };
     }
 
-    const processingOption =
-      args.processingOption === "xpress" ? "xpress" : "normal";
+    // Option gratuite supprimée (2026-12-18) : toute demande est Xpress (payée).
+    const processingOption = "xpress" as const;
     const now = new Date().toISOString();
-    // Échéance de traitement calculée côté serveur : +72h (xpress) ou +14 jours
-    // (normal — délai affiché « 1 à 2 semaines »).
+    // Échéance de traitement côté serveur : +72h (Xpress).
     const expectedResponseAt = new Date(
-      Date.now() +
-        (processingOption === "xpress"
-          ? 72 * 60 * 60 * 1000
-          : 14 * 24 * 60 * 60 * 1000)
+      Date.now() + 72 * 60 * 60 * 1000
     ).toISOString();
 
     // N° de suivi séquentiel : max des numéros existants + 1 via l'index
@@ -320,22 +259,19 @@ export const _createRequestFromXpressPayment = internalMutation({
       updatedAt: now,
     });
 
-    // Commission : 5% du prix payé, enregistrée uniquement pour le flux
-    // payé (processingOption 'xpress' — le fallback 'normal' d'un paiement
-    // annulé/échoué ne génère aucune commission). Même transaction que la
-    // création de la demande : insert demande + lien paiement + commission
-    // insécables, et la garde already_linked ci-dessus empêche tout doublon.
-    if (processingOption === "xpress") {
-      await ctx.db.insert("xpressCommissions", {
-        requestId,
-        requestNumber,
-        paymentId: payment._id,
-        paymentAmount: payment.amount,
-        commissionAmount: payment.amount * XPRESS_COMMISSION_RATE,
-        currency: payment.currency,
-        createdAt: now,
-      });
-    }
+    // Commission : 5% du prix payé, toujours enregistrée (toute demande est
+    // payée). Même transaction que la création de la demande : insert demande
+    // + lien paiement + commission insécables, et la garde already_linked
+    // ci-dessus empêche tout doublon.
+    await ctx.db.insert("xpressCommissions", {
+      requestId,
+      requestNumber,
+      paymentId: payment._id,
+      paymentAmount: payment.amount,
+      commissionAmount: payment.amount * XPRESS_COMMISSION_RATE,
+      currency: payment.currency,
+      createdAt: now,
+    });
 
     return {
       success: true,
@@ -346,99 +282,6 @@ export const _createRequestFromXpressPayment = internalMutation({
       unit: payload.unit,
     };
   },
-});
-
-/**
- * Create a new purchase request
- * Simplified version with image support
- */
-export const createPurchaseRequest = action({
-  args: {
-    description: v.string(),
-    quantity: v.number(),
-    unit: v.string(),
-    whatsapp: v.string(),
-    attachment: v.optional(v.string()),
-    processingOption: v.optional(v.union(v.literal('normal'), v.literal('xpress'))),
-  },
-  // Annotation de retour explicite (cf. _getRequestById ci-dessus) : évite
-  // la boucle d'inférence TS7022/TS2589 qui touchait ce module.
-  handler: async (
-    ctx,
-    args
-  ): Promise<{
-    success: boolean;
-    requestId: Id<"purchaseRequests">;
-    requestNumber: number;
-  }> => {
-    // Apply rate limiting - max 3 requests per hour per phone/IP
-    await ctx.runAction(internal.rateLimit.enforceRateLimit, {
-      identifier: args.whatsapp,
-      action: 'purchase_request',
-      limit: 3,
-      windowMinutes: 60,
-    });
-    
-    const identity = await ctx.auth.getUserIdentity();
-    
-    // Get user info if authenticated
-    let userId = 'anonymous';
-    
-    if (identity) {
-      userId = identity.tokenIdentifier;
-    }
-    
-    // Create purchase request via internal mutation
-    const { requestId, requestNumber } = await ctx.runMutation(
-      internal.purchaseRequests._createPurchaseRequest,
-      {
-        description: args.description,
-        quantity: args.quantity,
-        unit: args.unit,
-        whatsapp: args.whatsapp,
-        attachment: args.attachment,
-        // SÉCURITÉ (P0) : 'xpress' ne peut JAMAIS être auto-attribué par le
-        // client (Xpress = payé 15 000 XOF). Le seul chemin légitime est la
-        // création depuis un paiement vérifié (_createRequestFromXpressPayment).
-        // L'argument reste accepté pour compatibilité mais est ignoré ici.
-        processingOption: 'normal',
-        userId: userId,
-      }
-    );
-    
-    // Find matching suppliers and notify them
-    try {
-      const matchingSuppliers = await ctx.runQuery(
-        internal.purchaseRequests._findMatchingSuppliers,
-        {
-          description: args.description,
-          limit: 20,
-        }
-      );
-      
-      // Create notifications for matching suppliers
-      for (const supplier of matchingSuppliers) {
-        await ctx.runMutation(internal.purchaseRequests._createNotification, {
-          userId: supplier.userId,
-          type: 'purchase_request',
-          title: 'Nouvelle demande d\'achat',
-          message: `${args.description} - ${args.quantity} ${args.unit}`,
-          data: { 
-            requestId,
-            requestNumber,
-            purchaseRequest: args,
-            matchScore: supplier.matchScore,
-          },
-          actionUrl: `/dashboard/purchase-requests/${requestId}`,
-        });
-      }
-    } catch (error) {
-      console.error('Error notifying suppliers:', error);
-      // Don't fail the request if notification fails
-    }
-    
-    return { success: true, requestId, requestNumber };
-  }
 });
 
 /**

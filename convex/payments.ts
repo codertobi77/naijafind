@@ -367,9 +367,9 @@ export const initializeXpressPayment = action({
  * en base avant le paiement.
  *
  * Le payload complet du formulaire est stocké en JSON dans metadata.payload
- * du doc payments (type "xpress_new") : la demande sera créée au traitement
- * du paiement — en Xpress si confirmé, en Normal si annulé/échoué (fallback,
- * cf. paymentsProcessing.ts).
+ * du doc payments (type "xpress_new") : la demande sera créée UNIQUEMENT si
+ * le paiement est confirmé (option gratuite supprimée le 2026-12-18 ;
+ * annulé/échoué → aucune demande, réessai possible via retryXpressCheckout).
  */
 export const initializeXpressCheckout = action({
   args: {
@@ -473,10 +473,12 @@ export const initializeXpressCheckout = action({
 });
 
 /**
- * Réessayer le Xpress pour une demande issue du flux « Xpress direct » dont
- * le paiement a été annulé/échoué : la demande existe déjà en Normal (créée
- * au fallback) — on initialise un NOUVEAU paiement xpress_upgrade pour cette
- * même demande. Public : appelé depuis la page de retour de paiement.
+ * Réessayer le paiement Xpress direct (xpress_new) annulé/échoué : aucune
+ * demande n'a été créée (option gratuite supprimée) — on relance un nouveau
+ * checkout xpress_new à partir du payload stocké sur le paiement d'origine.
+ * (Legacy : si une demande avait déjà été créée par l'ancien fallback
+ * « Normal », on initialise un xpress_upgrade pour cette demande existante.)
+ * Public : appelé depuis la page de retour de paiement.
  */
 export const retryXpressCheckout = action({
   args: {
@@ -513,10 +515,6 @@ export const retryXpressCheckout = action({
     if (payment.status === "completed") {
       throw new Error("Ce paiement a déjà été confirmé");
     }
-    if (!payment.purchaseRequestId) {
-      throw new Error("La demande associée n'a pas encore été enregistrée");
-    }
-
     const email = (
       payment.guestEmail ?? payment.metadata?.guestEmail ?? ""
     ).toLowerCase();
@@ -524,20 +522,92 @@ export const retryXpressCheckout = action({
       throw new Error("Adresse email introuvable pour ce paiement");
     }
 
-    const { checkoutUrl, monerooPaymentId, reused, paymentId } =
-      await startXpressUpgradeCheckout({
-        ctx,
-        requestId: payment.purchaseRequestId,
-        email,
-        userId: payment.userId,
-      });
+    // Legacy (paiements d'avant le 2026-12-18) : l'ancien fallback avait déjà
+    // créé la demande en Normal — on upgrade cette demande existante.
+    if (payment.purchaseRequestId) {
+      const { checkoutUrl, monerooPaymentId, reused, paymentId } =
+        await startXpressUpgradeCheckout({
+          ctx,
+          requestId: payment.purchaseRequestId,
+          email,
+          userId: payment.userId,
+        });
+      return {
+        success: true,
+        checkoutUrl,
+        monerooPaymentId,
+        reused,
+        paymentId,
+      };
+    }
 
+    // Flux actuel : aucune demande n'existe encore (option gratuite
+    // supprimée) — on relance un checkout xpress_new à partir du payload
+    // stocké sur le paiement d'origine.
+    const rawPayload = payment.metadata?.payload;
+    if (!rawPayload) {
+      throw new Error("Payload de la demande introuvable pour ce paiement");
+    }
+    let payload: {
+      description: string;
+      quantity: number;
+      unit: string;
+      whatsapp: string;
+      attachment?: string;
+    };
+    try {
+      payload = JSON.parse(rawPayload);
+    } catch {
+      throw new Error("Payload de la demande invalide pour ce paiement");
+    }
+    if (
+      typeof payload.description !== "string" ||
+      !payload.description.trim() ||
+      typeof payload.quantity !== "number" ||
+      !(payload.quantity > 0) ||
+      typeof payload.unit !== "string" ||
+      !payload.unit.trim() ||
+      typeof payload.whatsapp !== "string" ||
+      !payload.whatsapp.trim()
+    ) {
+      throw new Error("Payload de la demande invalide pour ce paiement");
+    }
+
+    const identity = await ctx.auth.getUserIdentity();
+    const customer: MonerooCustomer = {
+      email,
+      first_name: (identity?.given_name as string | undefined) ?? "Client",
+      last_name: (identity?.family_name as string | undefined) ?? "Naijafind",
+    };
+    const checkout = await initializeMonerooPayment({
+      amount: XPRESS_PRICING.amount,
+      currency: XPRESS_PRICING.currency,
+      description: XPRESS_PRICING.description,
+      customer,
+      metadata: {
+        type: "xpress_new",
+        guestEmail: email,
+      },
+    });
+    await ctx.runMutation(internal.paymentsData._createPayment, {
+      userId: payment.userId,
+      type: "xpress_new",
+      amount: XPRESS_PRICING.amount,
+      currency: XPRESS_PRICING.currency,
+      monerooPaymentId: checkout.id,
+      monerooCheckoutUrl: checkout.checkoutUrl,
+      description: XPRESS_PRICING.description,
+      metadata: {
+        type: "xpress_new",
+        payload: rawPayload,
+        guestEmail: email,
+      },
+      guestEmail: identity ? undefined : email,
+    });
     return {
       success: true,
-      checkoutUrl,
-      monerooPaymentId,
-      reused,
-      paymentId,
+      checkoutUrl: checkout.checkoutUrl,
+      monerooPaymentId: checkout.id,
     };
   },
 });
@@ -570,8 +640,8 @@ export const verifyPaymentPublic = action({
       windowMinutes: 60,
     });
 
-    // Le passage webhook crée la demande le cas échéant : paiement confirmé
-    // → xpress ; paiement annulé/échoué → fallback normal (flux xpress_new).
+    // Le passage webhook crée la demande UNIQUEMENT si le paiement est
+    // confirmé (flux xpress_new ; option gratuite supprimée le 2026-12-18).
     await ctx.runAction(internal.paymentsProcessing._processMonerooWebhook, {
       event: "payment.initiated",
       monerooPaymentId: args.monerooPaymentId,

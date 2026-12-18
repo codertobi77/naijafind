@@ -301,6 +301,7 @@ export const common = {
   "payment.xpress_success_step2": "Notre équipe SUJI vous accompagne pour comparer les offres et choisir le meilleur fournisseur.",
   "payment.xpress_cancelled_title": "Paiement annulé",
   "payment.xpress_cancelled_message": "Votre demande a tout de même été enregistrée en mode Normal (traitement sous 1 à 2 semaines). Vous pouvez réessayer le Xpress pour cette même demande afin de bénéficier du traitement prioritaire sous 72 heures ouvrées.",
+  "payment.xpress_failed_no_request_message": "Votre demande n'a pas été publiée : aucun paiement n'a été encaissé. Réessayez le paiement Xpress pour publier votre demande — traitement prioritaire sous 48-72h dès confirmation.",
   "payment.xpress_retry": "Réessayer le Xpress — 15 000 FCFA",
   "payment.xpress_retrying": "Redirection vers le paiement...",
   "payment.back_to_form": "Retourner au formulaire",

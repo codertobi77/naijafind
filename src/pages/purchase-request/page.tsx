@@ -1,27 +1,23 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { useAction } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import { Header } from '../../components/base';
-import { Package, FileText, Send, ChevronDown, MessageCircle, Zap, Check, Mail } from 'lucide-react';
+import { Package, FileText, Send, ChevronDown, MessageCircle, Zap, Mail } from 'lucide-react';
 import FileUpload from '../../components/base/FileUpload';
 
-// Option Xpress (paiement Moneroo, 15 000 FCFA / XOF) : carte sélectionnable,
-// redirection IMMÉDIATE vers le checkout Moneroo à la soumission — aucune
-// demande n'est créée en base avant le paiement (elle le sera au traitement
-// du paiement : confirmé → Xpress, annulé/échoué → Normal).
-// Passer à false pour la désactiver à nouveau (carte grisée « Bientôt disponible »).
-const XPRESS_ENABLED: boolean = true;
+// Depuis le 2026-12-18, l'option gratuite (« Normal ») est supprimée : toute
+// demande d'achat est traitée en Xpress (15 000 FCFA / XOF, paiement Moneroo).
+// La soumission redirige IMMÉDIATEMENT vers le checkout Moneroo — aucune
+// demande n'est créée en base avant le paiement confirmé.
 
 export default function PurchaseRequestPage() {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   
   // Get product name from query params if coming from product details
   const productFromQuery = searchParams.get('product') || '';
-  const createPurchaseRequest = useAction(api.purchaseRequests.createPurchaseRequest);
   const initializeXpressCheckout = useAction(api.payments.initializeXpressCheckout);
   
   const [formData, setFormData] = useState({
@@ -29,17 +25,12 @@ export default function PurchaseRequestPage() {
     quantity: '',
     unit: 'pieces',
     whatsapp: '',
-    processingOption: 'normal',
     customerEmail: '',
   });
   
   const [attachment, setAttachment] = useState<string | null>(null);
   
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isSuccess, setIsSuccess] = useState(false);
-  // N° de suivi de la demande (cf. convex/purchaseRequests.ts) : communiqué
-  // à l'utilisateur sur l'écran de succès pour le suivi depuis le dashboard.
-  const [successRequestNumber, setSuccessRequestNumber] = useState<number | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   // Quantity units - now internationalized
@@ -72,13 +63,13 @@ export default function PurchaseRequestPage() {
       newErrors.whatsapp = t('purchase_request.errors.whatsapp_required', 'Le numéro WhatsApp est requis');
     }
     
-    if (formData.processingOption === 'xpress') {
-      const email = formData.customerEmail.trim();
-      if (!email) {
-        newErrors.customerEmail = t('purchase_request.errors.email_required', 'L\'adresse email est requise pour le paiement Xpress');
-      } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        newErrors.customerEmail = t('purchase_request.errors.email_invalid', 'Adresse email invalide');
-      }
+    // Email toujours requis : il reçoit le lien de paiement Moneroo et le
+    // suivi de la demande (toutes les demandes sont Xpress payées).
+    const email = formData.customerEmail.trim();
+    if (!email) {
+      newErrors.customerEmail = t('purchase_request.errors.email_required', 'L\'adresse email est requise pour le paiement Xpress');
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      newErrors.customerEmail = t('purchase_request.errors.email_invalid', 'Adresse email invalide');
     }
     
     setErrors(newErrors);
@@ -93,54 +84,30 @@ export default function PurchaseRequestPage() {
     setIsSubmitting(true);
     
     try {
-      // Flux « Xpress direct » : aucune création de demande avant le paiement.
-      // Le payload du formulaire est transmis à initializeXpressCheckout (stocké
-      // côté serveur sur le doc payments) puis on redirige IMMÉDIATEMENT vers
-      // le checkout Moneroo — la demande sera créée au traitement du paiement
-      // (confirmé → Xpress, annulé/échoué → Normal ; cf. convex/paymentsProcessing.ts).
-      if (formData.processingOption === 'xpress') {
-        const checkout = await initializeXpressCheckout({
-          description: formData.description,
-          quantity: Number(formData.quantity),
-          unit: formData.unit,
-          whatsapp: formData.whatsapp,
-          attachment: attachment || undefined,
-          customerEmail: formData.customerEmail.trim(),
-        });
-        window.location.href = checkout.checkoutUrl;
-        // Redirection en cours : conserver isSubmitting (l'écran reste bloqué
-        // jusqu'au départ effectif vers Moneroo).
-        return;
-      }
-
-      // Option Normal : publication gratuite, demande créée immédiatement.
-      const result = await createPurchaseRequest({
+      // Flux Xpress direct (unique option depuis le 2026-12-18) : aucune
+      // création de demande avant le paiement. Le payload du formulaire est
+      // transmis à initializeXpressCheckout (stocké côté serveur sur le doc
+      // payments) puis on redirige IMMÉDIATEMENT vers le checkout Moneroo —
+      // la demande sera créée uniquement si le paiement est confirmé
+      // (cf. convex/paymentsProcessing.ts).
+      const checkout = await initializeXpressCheckout({
         description: formData.description,
         quantity: Number(formData.quantity),
         unit: formData.unit,
         whatsapp: formData.whatsapp,
         attachment: attachment || undefined,
-        processingOption: 'normal',
+        customerEmail: formData.customerEmail.trim(),
       });
-      
-      if (result.success) {
-        setIsSubmitting(false);
-        setSuccessRequestNumber(result.requestNumber ?? null);
-        setIsSuccess(true);
-        
-        setTimeout(() => {
-          navigate('/');
-        }, 5000);
-      }
+      window.location.href = checkout.checkoutUrl;
+      // Redirection en cours : conserver isSubmitting (l'écran reste bloqué
+      // jusqu'au départ effectif vers Moneroo).
     } catch (error) {
       console.error('Error submitting purchase request:', error);
       setIsSubmitting(false);
-      // Xpress : échec de l'initialisation du checkout — l'utilisateur reste
-      // sur le formulaire, ses données sont conservées (aucune demande créée).
+      // Échec de l'initialisation du checkout — l'utilisateur reste sur le
+      // formulaire, ses données sont conservées (aucune demande créée).
       alert(
-        formData.processingOption === 'xpress'
-          ? t('purchase_request.errors.xpress_init_failed', "Impossible d'initialiser le paiement Xpress. Vos données sont conservées — veuillez réessayer.")
-          : t('purchase_request.errors.submission', 'Une erreur est survenue. Veuillez réessayer.')
+        t('purchase_request.errors.xpress_init_failed', "Impossible d'initialiser le paiement Xpress. Vos données sont conservées — veuillez réessayer.")
       );
     }
   };
@@ -151,62 +118,6 @@ export default function PurchaseRequestPage() {
       setErrors(prev => ({ ...prev, [field]: '' }));
     }
   };
-
-  if (isSuccess) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-green-50 via-white to-green-50">
-        <Header />
-        <div className="max-w-2xl mx-auto px-4 py-16">
-          <div className="bg-white rounded-2xl shadow-xl p-8 text-center">
-            <div className="w-20 h-20 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-6">
-              <Send className="w-10 h-10 text-green-600" />
-            </div>
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">
-              {t('purchase_request.success_title', 'Demande publiée avec succès !')}
-            </h2>
-            <p className="text-gray-600 mb-6">
-              {t('purchase_request.success_message', 'Votre demande a été envoyée à nos fournisseurs qualifiés. Vous recevrez rapidement des propositions adaptées à vos besoins.')}
-            </p>
-            {/* N° de suivi communiqué à l'utilisateur pour suivre sa demande */}
-            {successRequestNumber != null && (
-              <div className="mb-6 rounded-lg border border-green-200 bg-green-50 px-4 py-3">
-                <p className="text-sm font-medium text-green-700">
-                  {t('purchase_request.request_number', 'N° de votre demande')} :{' '}
-                  <span className="text-lg font-bold text-green-800">
-                    N° {successRequestNumber}
-                  </span>
-                </p>
-                <p className="mt-1 text-xs text-green-600">
-                  {t('purchase_request.request_number_hint', 'Conservez ce numéro pour suivre votre demande depuis votre tableau de bord.')}
-                </p>
-              </div>
-            )}
-            {/* L'écran de succès n'est atteint qu'en option Normal : le flux Xpress
-                redirige directement vers le checkout Moneroo à la soumission. */}
-            <p className="mb-6 rounded-lg bg-green-50 px-4 py-3 text-sm font-medium text-green-700">
-              {t('purchase_request.success_normal', 'Votre demande sera traitée sous 1 à 2 semaines.')}
-            </p>
-            <div className="bg-blue-50 rounded-lg p-4 mb-6">
-              <p className="text-sm text-blue-700">
-                <strong>{t('purchase_request.next_steps', 'Prochaines étapes :')}</strong>
-              </p>
-              <ul className="text-sm text-blue-600 mt-2 text-left list-disc list-inside">
-                <li>{t('purchase_request.step1', 'Les fournisseurs vont étudier votre demande')}</li>
-                <li>{t('purchase_request.step2', 'Vous recevrez des propositions par email')}</li>
-                <li>{t('purchase_request.step3', 'Comparez et choisissez le meilleur offre')}</li>
-              </ul>
-            </div>
-            <button
-              onClick={() => navigate('/')}
-              className="bg-green-600 text-white px-8 py-3 rounded-xl hover:bg-green-700 transition-colors font-medium"
-            >
-              {t('common.return_home', 'Retour à l\'accueil')}
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-green-50 via-white to-green-50">
@@ -326,78 +237,32 @@ export default function PurchaseRequestPage() {
               )}
             </div>
 
-            {/* Processing option: Normal (free, 1 to 2 weeks) / Xpress (paid, 48-72h) */}
+            {/* Traitement : Xpress unique (l'option gratuite « Normal » a été
+                supprimée le 2026-12-18 — plus aucun choix à faire). */}
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-2 flex items-center gap-2">
                 <Zap className="w-4 h-4 text-green-600" />
                 {t('purchase_request.processing_option', 'Option de traitement')}
               </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => handleChange('processingOption', 'normal')}
-                  className={`text-left p-4 border rounded-lg transition-all ${
-                    formData.processingOption === 'xpress'
-                      ? 'border-gray-300 hover:border-gray-400'
-                      : 'border-green-500 ring-2 ring-green-500 bg-green-50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-gray-900">
-                      {t('purchase_request.processing_normal', 'Normal')}
-                    </span>
-                    {formData.processingOption !== 'xpress' && (
-                      <Check className="w-4 h-4 text-green-600" />
-                    )}
-                  </div>
-                  <p className="text-xs text-gray-500 mt-1">
-                    {t('purchase_request.processing_normal_desc', 'Traitement sous 1 à 2 semaines — Gratuit')}
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  disabled={!XPRESS_ENABLED}
-                  onClick={() => handleChange('processingOption', 'xpress')}
-                  className={`text-left p-4 border rounded-lg transition-all ${
-                    !XPRESS_ENABLED
-                      ? 'border-gray-200 bg-gray-100 cursor-not-allowed opacity-70'
-                      : formData.processingOption === 'xpress'
-                        ? 'border-amber-500 ring-2 ring-amber-500 bg-amber-50'
-                        : 'border-gray-300 hover:border-amber-400'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className={`font-semibold ${!XPRESS_ENABLED ? 'text-gray-400' : 'text-gray-900'}`}>
-                      {t('purchase_request.processing_xpress', 'Xpress')}
-                    </span>
-                    {XPRESS_ENABLED && (
-                      formData.processingOption === 'xpress' ? (
-                        <Check className="w-4 h-4 text-amber-600" />
-                      ) : (
-                        <Zap className="w-4 h-4 text-amber-500" />
-                      )
-                    )}
-                  </div>
-                  <p className={`text-xs mt-1 ${!XPRESS_ENABLED ? 'text-gray-400' : 'text-gray-500'}`}>
-                    {t('purchase_request.processing_xpress_desc', 'Traitement prioritaire sous 48-72h — 15 000 FCFA')}
-                  </p>
-                  {XPRESS_ENABLED ? (
-                    <p className="text-xs font-semibold text-amber-600 mt-2">
-                      {t('purchase_request.processing_xpress_price', '15 000 FCFA')}
-                    </p>
-                  ) : (
-                    <span className="inline-flex items-center rounded-full bg-gray-200 px-2.5 py-1 text-xs font-medium text-gray-500 mt-2">
-                      {t('purchase_request.processing_xpress_soon', 'Bientôt disponible')}
-                    </span>
-                  )}
-                </button>
+              <div className="p-4 border border-amber-500 ring-2 ring-amber-500 bg-amber-50 rounded-lg">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-gray-900">
+                    {t('purchase_request.processing_xpress', 'Xpress')}
+                  </span>
+                  <Zap className="w-4 h-4 text-amber-500" />
+                </div>
+                <p className="text-xs text-gray-500 mt-1">
+                  {t('purchase_request.processing_xpress_desc', 'Traitement prioritaire sous 48-72h — 15 000 FCFA')}
+                </p>
+                <p className="text-xs font-semibold text-amber-600 mt-2">
+                  {t('purchase_request.processing_xpress_price', '15 000 FCFA')}
+                </p>
               </div>
             </div>
 
-            {/* Email — requis uniquement pour le paiement Xpress : reçoit le lien
-                de paiement Moneroo et le suivi de la demande. */}
-            {formData.processingOption === 'xpress' && (
-              <div>
+            {/* Email — toujours requis : reçoit le lien de paiement Moneroo
+                et le suivi de la demande. */}
+            <div>
                 <label className="block text-sm font-medium text-gray-700 mb-2 flex items-center gap-2">
                   <Mail className="w-4 h-4 text-amber-600" />
                   {t('purchase_request.email_label', 'Adresse email (paiement Xpress)')}
@@ -414,8 +279,7 @@ export default function PurchaseRequestPage() {
                 {errors.customerEmail && (
                   <p className="text-red-500 text-sm mt-1">{errors.customerEmail}</p>
                 )}
-              </div>
-            )}
+            </div>
 
             {/* Submit Button */}
             <div className="pt-4">

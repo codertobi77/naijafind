@@ -100,6 +100,14 @@
 | P0.7 Manifest + healthcheck + CI | ✅ Fait* | `manifest.json` réparé (JSON valide, screenshots inexistants retirés) + lié dans `index.html` ; healthcheck `curl`→`wget` (Dockerfile + compose) ; job CI `verify` (tests bloquants) gatant le build Docker. *Typecheck CI en `continue-on-error` tant que `tsc` ≠ 0 (voir ci-dessous) |
 | Vérification finale | ✅ Fait | `bun run build` ✅ · `bun run test:run` 45/45 ✅ · `tsc --incremental false` : **667 → 664 erreurs** (aucune nouvelle ; le reste est pré-existant = P1) · syntaxe scripts ✅ · manifest/YAML valides ✅ · `convex codegen` ✅ (a poussé les fonctions sur le déploiement **dev**, pas `--prod`) |
 
+### Side-task 2026-12-18 — suppression de l'option gratuite ✅
+
+- Formulaire public : plus de choix Normal/Xpress — Xpress unique (15 000 XOF), email toujours requis, soumission = checkout Moneroo immédiat.
+- Backend : action publique `createPurchaseRequest` + `_createPurchaseRequest` **supprimées** ; `_createRequestFromXpressPayment` Xpress-only (+ commission systématique) ; fallback « paiement annulé → demande Normal » **supprimé** dans `paymentsProcessing` ; `retryXpressCheckout` relance un `xpress_new` depuis le payload stocké (branche legacy upgrade conservée pour les anciennes demandes Normal).
+- Page de retour paiement : cas « annulé sans demande créée » avec bouton réessai (nouvelles clés `payment.xpress_failed_no_request_message` FR/EN).
+- Conservés volontairement : champ `processingOption` au schéma, badges et upgrade payant des anciennes demandes Normal (legacy).
+- Vérifié : build ✅, tests 45/45 ✅, `tsc` 664 = baseline (0 erreur sur fichiers touchés), déploiement dev + `convex run` (action gratuite introuvable, checkout Xpress fonctionnel).
+
 ### Résidus P0 connus (hors périmètre de ce lot, voir P1)
 
 - `claimSupplier` (preuve d'email jetée), table `stats` fantôme + `statsCron` mort,
