@@ -108,6 +108,14 @@
 - Conservés volontairement : champ `processingOption` au schéma, badges et upgrade payant des anciennes demandes Normal (legacy).
 - Vérifié : build ✅, tests 45/45 ✅, `tsc` 664 = baseline (0 erreur sur fichiers touchés), déploiement dev + `convex run` (action gratuite introuvable, checkout Xpress fonctionnel).
 
+### Environnements dev (staging) / prod (2026-12-18) ✅
+
+- **Code** : version actuelle déployée sur Convex **prod** (`polished-hornet-11`) et **dev** (`zealous-lapwing-818`) — action gratuite absente des deux.
+- **Env** : parité des noms utilisés par le code entre dev et prod (prod→dev : `CONTACT_EMAIL`, `DEEPL_API_KEY`, `FROM_EMAIL`, `MONEROO_SECRET_KEY` ; dev→prod : `BOOTSTRAP_SECRET`). Reste à définir des deux côtés : **`MONEROO_WEBHOOK_SECRET`** (absent des deux — le webhook Moneroo répond 500 fail-closed tant qu'il n'est pas défini).
+- **Données** : snapshot prod importé dans dev (`--replace-all`, 49 153 documents) — stats dev ≡ prod (3 654 users, 3 000 fournisseurs, 5 923 produits, 2 478 vérifiés). Limite : les fichiers Convex storage ne sont pas inclus dans l'export (images externes Cloudinary inchangées).
+- **Vercel** : Production → backend prod ; Preview & Development → backend dev (staging), même clé Clerk partout. Vérifié par les bundles (prod : `polished-hornet`, preview : `zealous-lapwing`, clé `pk_live` présente dans les deux).
+- **Mode d'emploi** : tester sur une Preview (branche ou `vercel deploy` sans `--prod`) pointe sur le staging dev, miroir de la prod ; ne jamais importer de données dans prod sans export préalable.
+
 ### Résidus P0 connus (hors périmètre de ce lot, voir P1)
 
 - `claimSupplier` (preuve d'email jetée), table `stats` fantôme + `statsCron` mort,
