@@ -35,7 +35,6 @@ import type * as paymentsProcessing from "../paymentsProcessing.js";
 import type * as pricing from "../pricing.js";
 import type * as productDictionary from "../productDictionary.js";
 import type * as productMigration from "../productMigration.js";
-import type * as productSearch from "../productSearch.js";
 import type * as productSourcing from "../productSourcing.js";
 import type * as productTranslation from "../productTranslation.js";
 import type * as products from "../products.js";
@@ -89,7 +88,6 @@ declare const fullApi: ApiFromModules<{
   pricing: typeof pricing;
   productDictionary: typeof productDictionary;
   productMigration: typeof productMigration;
-  productSearch: typeof productSearch;
   productSourcing: typeof productSourcing;
   productTranslation: typeof productTranslation;
   products: typeof products;

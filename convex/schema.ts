@@ -61,7 +61,8 @@ export default defineSchema({
     .index("category", ["category"])
     .index("approved_category", ["approved", "category"])
     .index("city", ["city"])
-    .index("state", ["state"]),
+    .index("state", ["state"])
+    .searchIndex("searchByBusinessName", { searchField: "business_name", filterFields: ["approved", "category"] }),
   products: defineTable({
     supplierId: v.string(),
     name: v.string(),
@@ -83,7 +84,9 @@ export default defineSchema({
     .index("status", ["status"])
     .index("category", ["category"])
     .index("isSearchable", ["isSearchable"])
-    .index("status_category", ["status", "category"]),
+    .index("status_category", ["status", "category"])
+    // P1 : index de recherche plein-texte (utilisé par searchNative en rappel fusionné au scan)
+    .searchIndex("searchByName", { searchField: "name", filterFields: ["category", "status", "isSearchable"] }),
   reviews: defineTable({
     supplierId: v.string(),
     userId: v.string(),

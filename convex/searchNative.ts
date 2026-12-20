@@ -112,6 +112,86 @@ export const _getProductsBatch = internalQuery({
 /**
  * Search products with filters, scoring, and supplier matching
  */
+/**
+ * P1 : rappel par index de recherche plein-texte (nom) — fusionné au scan
+ * par mots-clés dans les actions natives (union dédupliquée, avant scoring).
+ */
+export const _searchProductsByName = internalQuery({
+  args: {
+    q: v.string(),
+    category: v.optional(v.string()),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const limit = Math.min(args.limit ?? 200, 500);
+    const hits = await ctx.db
+      .query("products")
+      .withSearchIndex("searchByName", (q) => {
+        let builder = q.search("name", args.q);
+        if (args.category) builder = builder.eq("category", args.category);
+        return builder.eq("isSearchable", true);
+      })
+      .take(limit);
+    return hits.map((p) => ({
+      _id: p._id,
+      name: p.name,
+      description: p.description,
+      shortDescription: p.shortDescription,
+      price: p.price,
+      stock: p.stock,
+      status: p.status,
+      category: p.category,
+      keywords: p.keywords,
+      images: p.images,
+      supplierId: p.supplierId,
+      isSearchable: p.isSearchable,
+      created_at: p.created_at,
+    }));
+  },
+});
+
+export const _searchSuppliersByName = internalQuery({
+  args: {
+    q: v.string(),
+    category: v.optional(v.string()),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const limit = Math.min(args.limit ?? 200, 500);
+    const hits = await ctx.db
+      .query("suppliers")
+      .withSearchIndex("searchByBusinessName", (q) => {
+        let builder = q.search("business_name", args.q).eq("approved", true);
+        if (args.category) builder = builder.eq("category", args.category);
+        return builder;
+      })
+      .take(limit);
+    return hits.map((s) => ({
+      _id: s._id,
+      business_name: s.business_name,
+      description: s.description,
+      category: s.category,
+      email: s.email,
+      phone: s.phone,
+      address: s.address,
+      city: s.city,
+      state: s.state,
+      location: s.location,
+      website: s.website,
+      rating: s.rating,
+      reviews_count: s.reviews_count,
+      verified: s.verified,
+      approved: s.approved,
+      featured: s.featured,
+      logo_url: s.logo_url,
+      image: s.image,
+      latitude: s.latitude,
+      longitude: s.longitude,
+      created_at: s.created_at,
+    }));
+  },
+});
+
 export const searchProductsNative = action({
   args: {
     q: v.optional(v.string()),
@@ -152,6 +232,22 @@ export const searchProductsNative = action({
       rawProducts.push(...batch.products);
       if (batch.isDone) break;
       productsCursor = batch.continueCursor;
+    }
+
+    // P1 : fusion du rappel index plein-texte (nom) au corpus scanné
+    if (hasQuery) {
+      try {
+        const indexHits = await ctx.runQuery(
+          internal.searchNative._searchProductsByName,
+          { q: searchQuery, category: args.category }
+        );
+        const seen = new Set(rawProducts.map((p: any) => String(p._id)));
+        for (const hit of indexHits) {
+          if (!seen.has(String(hit._id))) rawProducts.push(hit);
+        }
+      } catch (indexError) {
+        console.error("searchByName index query failed:", indexError);
+      }
     }
 
     type ScoredProduct = {
@@ -390,6 +486,22 @@ export const searchSuppliersNative = action({
       rawSuppliers.push(...batch.suppliers);
       if (batch.isDone) break;
       suppliersCursor = batch.continueCursor;
+    }
+
+    // P1 : fusion du rappel index plein-texte (nom d'entreprise)
+    if (hasQuery) {
+      try {
+        const indexHits = await ctx.runQuery(
+          internal.searchNative._searchSuppliersByName,
+          { q: searchQuery, category: args.category }
+        );
+        const seen = new Set(rawSuppliers.map((s: any) => String(s._id)));
+        for (const hit of indexHits) {
+          if (!seen.has(String(hit._id))) rawSuppliers.push(hit);
+        }
+      } catch (indexError) {
+        console.error("searchByBusinessName index query failed:", indexError);
+      }
     }
 
     type ScoredSupplier = {
