@@ -272,6 +272,17 @@ export const respondToQuoteRequest = mutation({
       throw new Error("Not authorized to respond to this quote request");
     }
 
+    // P1 : bornes sur la réponse
+    if (args.response.message && args.response.message.length > 5000) {
+      throw new Error("Message trop long");
+    }
+    if (args.response.quotedPrice !== undefined && !(args.response.quotedPrice > 0)) {
+      throw new Error("Le prix doit être supérieur à 0");
+    }
+    if (args.response.deliveryTimeDays !== undefined && args.response.deliveryTimeDays < BigInt(0)) {
+      throw new Error("Le délai ne peut pas être négatif");
+    }
+
     const now = new Date().toISOString();
 
     // Update the supplier response

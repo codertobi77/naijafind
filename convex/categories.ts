@@ -151,6 +151,14 @@ export const addCategory = mutation({
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Non autorisé");
 
+    // P1 : bornes de validation
+    if (!args.name.trim() || args.name.length > 100) {
+      throw new Error("Le nom de la catégorie doit contenir entre 1 et 100 caractères");
+    }
+    if (args.description && args.description.length > 1000) {
+      throw new Error("La description est trop longue (1000 caractères maximum)");
+    }
+
     // Check if category already exists
     const existing = await ctx.db
       .query("categories")
@@ -200,6 +208,14 @@ export const updateCategory = mutation({
 
     if (!category) {
       throw new Error("Catégorie non trouvée");
+    }
+
+    // P1 : bornes de validation
+    if (updates.name !== undefined && (!updates.name.trim() || updates.name.length > 100)) {
+      throw new Error("Le nom de la catégorie doit contenir entre 1 et 100 caractères");
+    }
+    if (updates.description !== undefined && updates.description.length > 1000) {
+      throw new Error("La description est trop longue (1000 caractères maximum)");
     }
 
     // If name is being updated, check for duplicates

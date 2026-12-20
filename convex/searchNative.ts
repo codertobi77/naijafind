@@ -66,6 +66,17 @@ function calculateTextScore(
 /**
  * Internal: Get products for search with pagination
  */
+/** P1 (unification) : distance haversine (km) — support des tris/filtres géo hérités de suppliers.searchSuppliers. */
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
 export const _getProductsBatch = internalQuery({
   args: {
     category: v.optional(v.string()),
@@ -456,6 +467,10 @@ export const searchSuppliersNative = action({
     featured: v.optional(v.boolean()),
     minRating: v.optional(v.number()),
     businessType: v.optional(v.string()), // 'products' | 'services'
+    // P1 (unification) : coordonnées pour tri distance + filtre rayon (hérités de suppliers.searchSuppliers)
+    lat: v.optional(v.float64()),
+    lng: v.optional(v.float64()),
+    radiusKm: v.optional(v.float64()),
     limit: v.optional(v.number()),
     offset: v.optional(v.number()),
     sortBy: v.optional(v.union(
@@ -463,7 +478,9 @@ export const searchSuppliersNative = action({
       v.literal("rating"),
       v.literal("reviews"),
       v.literal("newest"),
-      v.literal("name_asc")
+      v.literal("name_asc"),
+      v.literal("name_desc"),
+      v.literal("distance")
     )),
   },
   handler: async (ctx, args) => {
@@ -527,6 +544,7 @@ export const searchSuppliersNative = action({
       longitude?: number;
       created_at: string;
       _score: number;
+      distance?: number;
     };
 
     let scored: ScoredSupplier[] = rawSuppliers.map(s => ({ ...s, _score: 0 }));
@@ -584,6 +602,20 @@ export const searchSuppliersNative = action({
       return true;
     });
 
+    // P1 (unification) : distance quand des coordonnées sont fournies
+    if (args.lat !== undefined && args.lng !== undefined) {
+      const radius = args.radiusKm ?? 50;
+      scored = scored
+        .map((s) => ({
+          ...s,
+          distance:
+            s.latitude != null && s.longitude != null
+              ? haversineKm(args.lat!, args.lng!, s.latitude, s.longitude)
+              : Number.POSITIVE_INFINITY,
+        }))
+        .filter((s) => s.distance <= radius);
+    }
+
     // Sorting
     scored.sort((a, b) => {
       switch (sortBy) {
@@ -595,6 +627,10 @@ export const searchSuppliersNative = action({
           return (b.created_at || "").localeCompare(a.created_at || "");
         case "name_asc":
           return (a.business_name || "").localeCompare(b.business_name || "");
+        case "name_desc":
+          return (b.business_name || "").localeCompare(a.business_name || "");
+        case "distance":
+          return (a.distance ?? Number.POSITIVE_INFINITY) - (b.distance ?? Number.POSITIVE_INFINITY);
         case "relevance":
         default:
           const scoreDiff = b._score - a._score;

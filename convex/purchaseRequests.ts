@@ -6,6 +6,15 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { isNotifiableUserId } from "./notificationUtils";
 import { XPRESS_PRICING, XPRESS_COMMISSION_RATE } from "./pricing";
 
+// P1 : ensemble fermé des statuts de demande d'achat (validation handler —
+// le schéma reste v.string() pour compatibilité avec les données existantes)
+const VALID_PURCHASE_REQUEST_STATUSES = ["pending", "contacted", "quoted", "completed", "cancelled"] as const;
+function assertValidPurchaseRequestStatus(status: string) {
+  if (!(VALID_PURCHASE_REQUEST_STATUSES as readonly string[]).includes(status)) {
+    throw new Error(`Statut invalide (attendu: ${VALID_PURCHASE_REQUEST_STATUSES.join(", ")})`);
+  }
+}
+
 /**
  * Internal: Create notification (called from action)
  */
@@ -423,6 +432,8 @@ export const updatePurchaseRequestStatus = mutation({
       throw new Error("Demande non trouvée");
     }
     
+    assertValidPurchaseRequestStatus(args.status);
+
     // Seul le propriétaire de la demande ou un admin peut modifier le statut
     if (request.userId !== identity.tokenIdentifier) {
       const user = await ctx.db
@@ -493,6 +504,14 @@ export const submitQuote = mutation({
     // Verify supplier belongs to this user
     if (supplier.userId !== identity.tokenIdentifier) {
       throw new Error("Accès refusé");
+    }
+
+    // P1 : bornes de validation
+    if (!(args.price > 0)) {
+      throw new Error("Le prix doit être supérieur à 0");
+    }
+    if (args.message.length > 5000 || args.deliveryTime.length > 200 || args.currency.length === 0 || args.currency.length > 10) {
+      throw new Error("Message, délai ou devise invalide");
     }
     
     const now = new Date().toISOString();
@@ -736,6 +755,8 @@ export const updatePurchaseRequestStatusAdmin = mutation({
     if (!user?.is_admin) {
       throw new Error("Accès refusé. Admin uniquement.");
     }
+
+    assertValidPurchaseRequestStatus(args.status);
     
     const request = await ctx.db.get(args.id);
     if (!request) {

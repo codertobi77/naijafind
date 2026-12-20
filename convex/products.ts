@@ -49,6 +49,7 @@ export const createProduct = mutation({
     // illimités acceptés par l'API)
     if (args.price < 0) throw new Error("Le prix ne peut pas être négatif");
     if (args.stock < BigInt(0)) throw new Error("Le stock ne peut pas être négatif");
+    if (args.status !== "active" && args.status !== "inactive") throw new Error("Statut invalide (active | inactive)");
     if (args.name.trim().length === 0 || args.name.length > 200) {
       throw new Error("Le nom du produit doit contenir entre 1 et 200 caractères");
     }
@@ -99,6 +100,7 @@ export const updateProduct = mutation({
     // P1 : mêmes bornes qu'à la création, sur les champs fournis
     if (args.price !== undefined && args.price < 0) throw new Error("Le prix ne peut pas être négatif");
     if (args.stock !== undefined && args.stock < BigInt(0)) throw new Error("Le stock ne peut pas être négatif");
+    if (args.status !== undefined && args.status !== "active" && args.status !== "inactive") throw new Error("Statut invalide (active | inactive)");
     if (args.name !== undefined && (args.name.trim().length === 0 || args.name.length > 200)) {
       throw new Error("Le nom du produit doit contenir entre 1 et 200 caractères");
     }
@@ -293,74 +295,6 @@ export const listProductsBySupplier = query({
  * Uses indexes and returns only fields needed by searchProducts action.
  * Now supports filtering by inferred categories for better relevance.
  */
-export const _getProductsForSearchBase = internalQuery({
-  args: {
-    category: v.optional(v.string()),
-    inferredCategories: v.optional(v.array(v.string())),
-    limit: v.optional(v.number()),
-  },
-  handler: async (ctx, args) => {
-    // Allow fetching up to 10000 products to accommodate all products (7753 total)
-    const limit = Math.min(args.limit ?? 1000, 10000);
-    
-    // If inferred categories are provided, try to fetch products from those categories first
-    if (args.inferredCategories && args.inferredCategories.length > 0 && !args.category) {
-      const products: any[] = [];
-      const seenIds = new Set<string>();
-      
-      for (const inferredCat of args.inferredCategories.slice(0, 5)) { // Limit to top 5 categories
-        const catProducts = await ctx.db
-          .query("products")
-          .withIndex("category", (q2) => q2.eq("category", inferredCat))
-          .take(Math.floor(limit / args.inferredCategories.length) + 50);
-        
-        for (const p of catProducts) {
-          if (!seenIds.has(p._id)) {
-            seenIds.add(p._id);
-            products.push(p);
-          }
-        }
-      }
-      
-      // If we found products in inferred categories, return them
-      if (products.length > 0) {
-        return products.slice(0, limit).map((p) => ({
-          _id: p._id,
-          name: p.name,
-          description: p.description,
-          price: p.price,
-          status: p.status,
-          category: p.category,
-          images: p.images,
-          supplierId: (p as any).supplierId,
-          created_at: (p as any).created_at,
-        }));
-      }
-    }
-    
-    // Fallback to original behavior
-    const q = ctx.db.query("products");
-
-    const products = args.category && args.category.trim()
-      ? await ctx.db
-          .query("products")
-          .withIndex("category", (q2) => q2.eq("category", args.category!))
-          .take(limit)
-      : await q.take(limit);
-
-    return products.map((p) => ({
-      _id: p._id,
-      name: p.name,
-      description: p.description,
-      price: p.price,
-      status: p.status,
-      category: p.category,
-      images: p.images,
-      supplierId: (p as any).supplierId,
-      created_at: (p as any).created_at,
-    }));
-  },
-});
 
 /**
  * Internal query: get product by ID for sourcing system
@@ -821,31 +755,6 @@ function isServiceCategory(category: string | undefined): boolean {
  * Infer categories from search keywords using the knowledge base
  * Returns an array of category names that match the keywords
  */
-function inferCategoriesFromKeywords(keywords: string[]): string[] {
-  const inferredCategories = new Set<string>();
-  
-  for (const keyword of keywords) {
-    const keywordLower = keyword.toLowerCase();
-    
-    // Direct match in CATEGORY_KEYWORDS
-    if (CATEGORY_KEYWORDS[keywordLower]) {
-      for (const cat of CATEGORY_KEYWORDS[keywordLower]) {
-        inferredCategories.add(cat);
-      }
-    }
-    
-    // Partial match (keyword contains known term)
-    for (const [knownKeyword, categories] of Object.entries(CATEGORY_KEYWORDS)) {
-      if (keywordLower.includes(knownKeyword) || knownKeyword.includes(keywordLower)) {
-        for (const cat of categories) {
-          inferredCategories.add(cat);
-        }
-      }
-    }
-  }
-  
-  return Array.from(inferredCategories);
-}
 
 /**
  * Calculate supplier relevance score based on product category and search query
@@ -966,85 +875,19 @@ function extractSearchKeywords(query: string): string[] {
 /**
  * Calculate product relevance score based on name, description, and inferred categories
  */
-function calculateProductRelevanceScore(
-  product: any,
-  query: string,
-  keywords: string[],
-  inferredCategories: string[],
-  inferredCategoriesLower: string[]
-): number {
-  let score = 0;
-  
-  const name = (product.name || "").toLowerCase();
-  const desc = (product.description || "").toLowerCase();
-  const prodCategory = (product.category || "").toLowerCase();
-  const fullQuery = query.toLowerCase().trim();
-  
-  // 1. EXACT NAME MATCH (highest priority)
-  if (name === fullQuery) {
-    score += 100;
-  } else if (name.includes(fullQuery)) {
-    score += 50;
-  }
-  
-  // 2. INDIVIDUAL KEYWORD MATCHES IN NAME/DESCRIPTION
-  for (const kw of keywords) {
-    if (kw.length < 2) continue;
-    
-    if (name.includes(kw)) {
-      score += 20;
-      // Bonus if keyword is at start of name
-      if (name.startsWith(kw)) score += 10;
-    }
-    if (desc.includes(kw)) {
-      score += 10;
-    }
-  }
-  
-  // 3. INFERRED CATEGORY MATCHING (major boost)
-  if (inferredCategories.length > 0 && prodCategory) {
-    for (let i = 0; i < inferredCategories.length; i++) {
-      const inferredCat = inferredCategories[i];
-      const inferredCatLower = inferredCategoriesLower[i];
-      
-      // Exact category match
-      if (prodCategory === inferredCatLower) {
-        score += 60;
-      }
-      // Partial category match
-      else if (prodCategory.includes(inferredCatLower) || inferredCatLower.includes(prodCategory)) {
-        score += 40;
-      }
-      
-      // Check if product name contains keywords associated with inferred category
-      const relatedKeywords = REVERSE_CATEGORY_MAP[inferredCat] || [];
-      for (const relatedKw of relatedKeywords) {
-        if (name.includes(relatedKw)) {
-          score += 15;
-        }
-      }
-    }
-  }
-  
-  // 4. KEYWORD MATCH IN PRODUCT KEYWORDS FIELD (if exists)
-  if (product.keywords && Array.isArray(product.keywords)) {
-    const pkLowers = product.keywords.map((pk: string) => pk.toLowerCase());
-    for (const kw of keywords) {
-      if (pkLowers.some((pk: string) => pk.includes(kw))) {
-        score += 25;
-      }
-    }
-  }
-  
-  return score;
-}
 
 /**
- * Public action: Alibaba-style product search with category-centric matching.
- * - Text search on product name/description
- * - Optional strict category filter
- * - Optional price range
- * - Optional filter on verified+approved suppliers
+ * P1 (unification 2026-12-20) : le cœur de recherche est délégué au
+ * canonique searchNative.searchProductsNative ; cette surface conserve ses
+ * spécificités historiques par-dessus : filtre des catégories de services,
+ * filtre nom-contient-la-requête, et snapshots fournisseurs par catégorie
+ * (`supplier`/`potentialSuppliers` attendus par la page Produits).
+ * Signature et forme de retour ({ products, total }) inchangées.
+ * Écarts documentés : l'inférence de catégories par dictionnaire de
+ * mots-clés et le seuil de score historique sont remplacés par le scoring
+ * canonique (+ rappel index sur le nom) ; `total` est le total canonique
+ * (pré-filtres service/nom) quand la collecte paginée s'arrête tôt, exact
+ * quand le corpus filtré est entièrement collecté.
  */
 export const searchProducts = action({
   args: {
@@ -1061,314 +904,130 @@ export const searchProducts = action({
     const limit = Number(args.limit ?? 20);
     const offset = Number(args.offset ?? 0);
     const sortBy = args.sortBy || "relevance";
-
     const hasQuery = !!(args.q && args.q.trim());
     const keywords = hasQuery ? extractSearchKeywords(args.q!) : [];
-    
-    // Infer categories from search keywords (e.g., "riz" -> ["Agroalimentaire", "Céréales"])
-    const inferredCategories = hasQuery ? inferCategoriesFromKeywords(keywords) : [];
-    const inferredCategoriesLower = inferredCategories.map(cat => cat.toLowerCase());
+    const queryLower = hasQuery ? args.q!.toLowerCase().trim() : "";
+    const explicitServiceCategory = !!args.category && isServiceCategory(args.category);
 
-    // Hard cap to keep memory bounded (applied inside internal query)
-    // Increased to 10000 to accommodate all products (7753 total)
-    const RAW_LIMIT = 10000;
-    const rawProducts = await ctx.runQuery(
-      internal.products._getProductsForSearchBase,
-      {
+    const nativeSortBy: "relevance" | "price_asc" | "price_desc" | "newest" | "rating" =
+      sortBy === "price_asc" || sortBy === "price_desc" || sortBy === "newest" || sortBy === "rating"
+        ? sortBy
+        : "relevance";
+
+    // Collecte paginée bornée auprès du canonique (plafond 100/appel),
+    // avec les filtres historiques appliqués chemin faisant.
+    const collected: any[] = [];
+    let nativeTotal = 0;
+    let nativeOffset = 0;
+    let exhausted = false;
+    for (let round = 0; round < 10; round++) {
+      const native = await ctx.runAction(internal.searchNative.searchProductsNative, {
+        q: args.q,
         category: args.category,
-        inferredCategories: inferredCategories.length > 0 ? inferredCategories : undefined,
-        limit: RAW_LIMIT,
-      }
-    );
-
-    type ScoredProduct = any & {
-      _score: number;
-      _suppliers?: any[] | null;
-    };
-
-    let scored: ScoredProduct[] = rawProducts.map((p: any) => ({
-      ...p,
-      _score: 0,
-      _suppliers: null,
-    }));
-
-    // FILTER OUT SERVICE CATEGORIES (hotels, restaurants, etc.)
-    scored = scored.filter((p) => {
-      if (isServiceCategory(p.category)) {
-        return false;
-      }
-      return true;
-    });
-
-    // FILTER BY NAME MATCH: Only show products whose name contains the search query
-    // This is applied AFTER the category pre-filter as an additional layer
-    if (hasQuery && args.q) {
-      const queryLower = args.q.toLowerCase().trim();
-      scored = scored.filter((p) => {
-        const name = (p.name || "").toLowerCase();
-        // Keep only products whose name contains the search query
-        return name.includes(queryLower);
+        minPrice: args.minPrice,
+        maxPrice: args.maxPrice,
+        verifiedSupplier: args.verifiedSupplier,
+        limit: 100,
+        offset: nativeOffset,
+        sortBy: nativeSortBy,
       });
+      nativeTotal = native.total;
+      for (const p of native.products as any[]) {
+        if (!explicitServiceCategory && isServiceCategory(p.category)) continue;
+        if (hasQuery && !(p.name || "").toLowerCase().includes(queryLower)) continue;
+        collected.push(p);
+      }
+      if (collected.length >= offset + limit) break;
+      if (!native.hasMore || native.products.length === 0) {
+        exhausted = true;
+        break;
+      }
+      nativeOffset += native.products.length;
     }
 
-    // Text & price filters + relevance score using enhanced category inference
-    scored = scored.filter((p) => {
-      // Calculate enhanced relevance score with category inference
-      const score = hasQuery 
-        ? calculateProductRelevanceScore(p, args.q!, keywords, inferredCategories, inferredCategoriesLower)
-        : 0;
+    const pageItems = collected.slice(offset, offset + limit);
 
-      // Price filters
-      if (args.minPrice !== undefined && p.price < (args.minPrice as number)) {
-        return false;
-      }
-      if (args.maxPrice !== undefined && p.price > (args.maxPrice as number)) {
-        return false;
-      }
-      
-      // For queries, require a minimum relevance score to filter out unrelated products
-      if (hasQuery) {
-        // Must have a meaningful match (name, description, category, or keywords)
-        if (score < 10) {
-          return false;
-        }
-      }
-
-      (p as ScoredProduct)._score = score;
-      return true;
-    }) as ScoredProduct[];
-
-    // Suppliers per CATEGORY
+    // Snapshots fournisseurs par catégorie (logique historique conservée,
+    // limitée aux produits de la page servie)
+    const categories = [...new Set(pageItems.map((p: any) => p.category).filter(Boolean))] as string[];
     const categoryToSuppliers = new Map<string, any[]>();
-    
-    // Combine product categories with inferred categories for coverage
-    const productCategories = scored
-      .map((p) => (p.category || "").toString())
-      .filter((c) => c && c.trim().length > 0);
-    
-    const categoriesForMapping = Array.from(
-      new Set([...productCategories, ...inferredCategories])
-    );
-    console.log(`Categories for mapping: ${categoriesForMapping.join(',')}`);
-
-    for (const cat of categoriesForMapping as string[]) {
-      try {
-        const candidates = await ctx.runQuery(
-          internal.suppliers._getSuppliersByCategory,
-          { category: cat, limit: 50 }
-        );
-        if (candidates.length > 0) {
-          // Filter out service category suppliers - ONLY if the target category itself isn't a service category
+    await Promise.all(
+      categories.map(async (cat) => {
+        try {
+          const candidates = await ctx.runQuery(
+            internal.suppliers._getSuppliersByCategory,
+            { category: cat, limit: 50 }
+          );
           const isTargetService = isServiceCategory(cat);
-          const productSuppliers = candidates.filter((s: any) => {
-            if (isTargetService) return true; // Keep all if we're explicitly looking for services
-            return !isServiceCategory(s.category);
-          });
-          
-          if (productSuppliers.length > 0) {
-            // Score and sort suppliers using the new relevance scoring
-            const scoredSuppliers = productSuppliers.map((s: any) => {
-              // Get the product that triggered this category search
-              const matchingProduct = scored.find(p => p.category === cat);
-            let score = 0;
-            let matchDetails: string[] = [];
+          const filtered = isTargetService
+            ? candidates
+            : candidates.filter((s: any) => !isServiceCategory(s.category));
+          const matchingProduct = pageItems.find((p: any) => p.category === cat);
+          const scoredSuppliers = filtered.map((s: any) => {
+            let score = 1;
+            let matchDetails: string[] = ["fallback_match"];
             try {
               const result = calculateSupplierRelevanceScore(
                 s,
                 cat,
                 keywords,
-                matchingProduct?.name || '',
+                matchingProduct?.name || "",
                 matchingProduct?.description
               );
               score = result.score;
               matchDetails = result.matchDetails;
             } catch (err) {
               console.error(`Error calculating relevance score for supplier ${s._id}:`, err);
-              // Fallback score if calculation fails
-              score = 1;
-              matchDetails = ['error_fallback'];
             }
-              return {
-                ...s,
-                _supplierScore: score,
-                _matchDetails: matchDetails,
-              };
-            });
-            
-            // Sort by the new relevance score
-            const sorted = scoredSuppliers.sort((a: any, b: any) => {
-              const scoreDiff = (b._supplierScore || 0) - (a._supplierScore || 0);
-              if (scoreDiff !== 0) return scoreDiff;
-              
-              // Fallback to verified/rating sorting
-              const aVerified = a.verified && a.approved ? 1 : 0;
-              const bVerified = b.verified && b.approved ? 1 : 0;
-              if (bVerified !== aVerified) return bVerified - aVerified;
-              
-              const aRating = a.rating ?? 0;
-              const bRating = b.rating ?? 0;
-              if (bRating !== aRating) return bRating - aRating;
-              
-              return Number(b.reviews_count ?? 0) - Number(a.reviews_count ?? 0);
-            });
-            
-            categoryToSuppliers.set(cat, sorted);
-          }
+            return { ...s, _supplierScore: score, _matchDetails: matchDetails };
+          });
+          scoredSuppliers.sort((a: any, b: any) => {
+            const scoreDiff = (b._supplierScore || 0) - (a._supplierScore || 0);
+            if (scoreDiff !== 0) return scoreDiff;
+            const aVerified = a.verified && a.approved ? 1 : 0;
+            const bVerified = b.verified && b.approved ? 1 : 0;
+            if (bVerified !== aVerified) return bVerified - aVerified;
+            const aRating = a.rating ?? 0;
+            const bRating = b.rating ?? 0;
+            if (bRating !== aRating) return bRating - aRating;
+            return Number(b.reviews_count ?? 0) - Number(a.reviews_count ?? 0);
+          });
+          if (scoredSuppliers.length > 0) categoryToSuppliers.set(cat, scoredSuppliers);
+        } catch (err) {
+          console.error(`Error fetching suppliers for category "${cat}":`, err);
         }
-      } catch (err) {
-        // Log error for debugging but continue with other categories
-        console.error(`Error fetching suppliers for category "${cat}":`, err);
-      }
-    }
+      })
+    );
 
-    // Attach suppliers snapshots (all potential suppliers for the product's category)
-    console.log(`Attaching suppliers to ${scored.length} products. Category map has ${categoryToSuppliers.size} categories`);
-
-    // Cache for fallback suppliers to avoid redundant database queries
-    let fallbackSuppliers: any[] | null = null;
-
-    // Helper to get fallback suppliers lazily
-    const getFallbackSuppliers = async () => {
-      if (fallbackSuppliers) return fallbackSuppliers;
-
-      console.log("Fetching fallback suppliers...");
-      try {
-        const result = await ctx.runQuery(internal.suppliers._getSuppliersPaginated, { limit: 50 });
-        fallbackSuppliers = result.page.map(s => ({
-          ...s,
-          _supplierScore: 1, // Base score for fallback
-          _matchDetails: ['fallback_match']
-        }));
-        return fallbackSuppliers;
-      } catch (err) {
-        console.error("Error fetching fallback suppliers:", err);
-        return [];
-      }
-    };
-
-    const finalScoredProducts: ScoredProduct[] = [];
-    for (const p of scored) {
-      let list: any[] = [];
-
-      // Try exact category match first
-      if (p.category && typeof p.category === "string") {
-        list = categoryToSuppliers.get(p.category) || [];
-
-        // If no exact match, try case-insensitive match
-        if (list.length === 0) {
-          const prodCatLower = p.category.toLowerCase().trim();
-          for (const [mapCat, suppliers] of categoryToSuppliers.entries()) {
-            if (mapCat.toLowerCase().trim() === prodCatLower) {
-              list = suppliers;
-              console.log(
-                `Case-insensitive match: "${p.category}" -> "${mapCat}" (${suppliers.length} suppliers)`
-              );
-              break;
-            }
-          }
-        }
-      }
-
-      // Fallback: if no suppliers for this category, fetch some approved ones
-      if (list.length === 0) {
-        list = await getFallbackSuppliers();
-        console.log(
-          `No suppliers for category "${p.category}", using ${list.length} fallback suppliers`
-        );
-      }
-
-      console.log(
-        `Product "${p.name}" (category: ${p.category}): ${list.length} suppliers attached`
-      );
-
-      finalScoredProducts.push({ ...p, _suppliers: list } as ScoredProduct);
-    }
-
-    scored = finalScoredProducts
-      .filter((p) => {
-        if (args.verifiedSupplier) {
-          const list = p._suppliers || [];
-          return list.some(
-            (s: any) => s.verified === true && s.approved === true
-          );
-        }
-        return true;
-      });
-
-    // Sorting
-    scored.sort((a, b) => {
-      if (sortBy === "price_asc") {
-        return (a.price || 0) - (b.price || 0);
-      }
-      if (sortBy === "price_desc") {
-        return (b.price || 0) - (a.price || 0);
-      }
-      if (sortBy === "newest") {
-        return (b.created_at || "").localeCompare(a.created_at || "");
-      }
-
-      // default: relevance (then rating, then newest)
-      const scoreDiff = (b._score || 0) - (a._score || 0);
-      if (scoreDiff !== 0) return scoreDiff;
-
-      // Use supplier relevance scores for sorting
-      const aSupplierScore = a._suppliers?.[0]?._supplierScore || 0;
-      const bSupplierScore = b._suppliers?.[0]?._supplierScore || 0;
-      if (bSupplierScore !== aSupplierScore) return bSupplierScore - aSupplierScore;
-
-      const aRating =
-        (a._suppliers && a._suppliers[0]?.rating) != null
-          ? a._suppliers[0].rating
-          : 0;
-      const bRating =
-        (b._suppliers && b._suppliers[0]?.rating) != null
-          ? b._suppliers[0].rating
-          : 0;
-      if (bRating !== aRating) return bRating - aRating;
-
-      return (b.created_at || "").localeCompare(a.created_at || "");
-    });
-
-    const total = scored.length;
-    const page = scored.slice(offset, offset + limit).map((p) => {
-      const { _score, _suppliers, ...productData } = p;
-
-      const supplierSnapshots =
-        (_suppliers || []).map((s: any) => ({
-          id: s._id,
-          name: s.business_name,
-          rating: s.rating,
-          reviews_count: s.reviews_count,
-          verified: s.verified,
-          location: s.location,
-          city: s.city,
-          state: s.state,
-          category: s.category,
-          matchScore: s._supplierScore || 0,
-          matchConfidence: (s._supplierScore || 0) > 50 ? 'high' : (s._supplierScore || 0) > 25 ? 'medium' : 'low',
-        })) ?? [];
-
-      const primarySupplier = supplierSnapshots[0] || null;
-
+    const products = pageItems.map((p: any) => {
+      const { relevanceScore, supplier: _single, ...productData } = p;
+      const list = (p.category && categoryToSuppliers.get(p.category)) || [];
+      const supplierSnapshots = list.map((s: any) => ({
+        id: s._id,
+        name: s.business_name,
+        rating: s.rating,
+        reviews_count: s.reviews_count,
+        verified: s.verified,
+        location: s.location,
+        city: s.city,
+        state: s.state,
+        category: s.category,
+        matchScore: s._supplierScore || 0,
+        matchConfidence:
+          (s._supplierScore || 0) > 50 ? "high" : (s._supplierScore || 0) > 25 ? "medium" : "low",
+      }));
       return {
         ...productData,
-        supplier: primarySupplier,
+        supplier: supplierSnapshots[0] || null,
         potentialSuppliers: supplierSnapshots,
-        relevanceScore: _score,
+        relevanceScore: relevanceScore ?? 0,
       };
     });
 
-    return { products: page, total };
+    return { products, total: exhausted ? collected.length : nativeTotal };
   },
 });
 
-// ==========================================
-// INTERNAL FUNCTIONS FOR SUPPLIER DEDUPLICATION
-// ==========================================
-
-/**
- * Internal query: Get products by supplier ID
- */
 export const getProductsBySupplierIdInternal = internalQuery({
   args: {
     supplierId: v.string(),

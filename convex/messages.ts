@@ -169,6 +169,9 @@ export const replyToMessage = mutation({
       throw new Error("Non autorisé");
     }
 
+    if (!args.message.trim()) throw new Error("Le message est requis");
+    if (args.message.length > 5000) throw new Error("Message trop long (5000 caractères maximum)");
+
     // Insert reply in database
     await ctx.db.insert("message_replies", {
       messageId: args.messageId,
