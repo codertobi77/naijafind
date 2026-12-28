@@ -203,7 +203,7 @@ export const getSuppliersForProduct = action({
     productId: v.id("products"),
     limit: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ suppliers: any[]; total: number }> => {
     const limit = Math.min(args.limit ?? 10, 50);
     const product = await ctx.runQuery(internal.productTranslation._getProductById, {
       productId: args.productId,

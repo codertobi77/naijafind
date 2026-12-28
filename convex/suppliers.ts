@@ -1,6 +1,6 @@
 import { query, mutation, action, internalQuery, internalAction } from "./_generated/server";
 import { v } from "convex/values";
-import { embedSupplier } from "./embeddings";
+import { embedSupplierWithCorpusIdf } from "./embeddingBackfill";
 import type { PaginationResult } from "convex/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -150,7 +150,7 @@ export const updateSupplierProfile = mutation({
     const businessHoursToSave = args.business_hours || supplier.business_hours || defaultBusinessHours;
 
     await ctx.db.patch(supplier._id, {
-      embedding: embedSupplier(args),
+      embedding: await embedSupplierWithCorpusIdf(ctx, args),
       business_name: args.business_name,
       email: args.email,
       phone: args.phone,

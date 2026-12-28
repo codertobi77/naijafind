@@ -2,7 +2,7 @@ import { query, mutation, action, internalQuery, internalMutation } from "./_gen
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
-import { embedProduct } from "./embeddings";
+import { embedProductWithCorpusIdf } from "./embeddingBackfill";
 
 export const listProducts = query({
   args: {},
@@ -69,7 +69,7 @@ export const createProduct = mutation({
       description: args.description,
       images: args.images,
       isSearchable: true, // Automatically make active products searchable
-      embedding: embedProduct(args),
+      embedding: await embedProductWithCorpusIdf(ctx, args),
       created_at: now,
       updated_at: now,
     });
@@ -117,7 +117,7 @@ export const updateProduct = mutation({
       status: args.status ?? prod.status,
       category: args.category !== undefined ? args.category : prod.category,
       description: args.description !== undefined ? args.description : prod.description,
-      embedding: embedProduct({
+      embedding: await embedProductWithCorpusIdf(ctx, {
         name: args.name ?? prod.name,
         description: args.description !== undefined ? args.description : prod.description,
         shortDescription: prod.shortDescription,

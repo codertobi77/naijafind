@@ -1,7 +1,7 @@
 import { action, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { embedQuery, normalizeSearchText } from "./embeddings";
+import { embedQuery, expandSynonymTokens, normalizeSearchText, tokenizeWords } from "./embeddings";
 
 // ==========================================
 // NATIVE SEARCH SYSTEM - NO TYPESENSE
@@ -22,7 +22,8 @@ function extractSearchKeywords(query: string): string[] {
   const keywords = tokens.filter(
     (t) => t.length > 1 && !STOP_WORDS.has(t) && !/^\d+$/.test(t)
   );
-  return [...new Set(keywords)];
+  // P1 : expansion synonymes FR/EN (le scoring compare des jetons entiers)
+  return [...new Set(expandSynonymTokens(keywords))].slice(0, 24);
 }
 
 /**
@@ -33,29 +34,36 @@ function calculateTextScore(
   keywords: string[],
   fields: { name?: string; description?: string; keywords?: string[]; category?: string }
 ): number {
+  // P1 (durcissement) : scoring sur jetons entiers — l'ancien
+  // `includes()` + préfixe 3 lettres promouvait « Money » pour « montre »
+  // et « wardrobe » pour « robe ». Correspondance exacte = points pleins,
+  // préfixe de jeton (mots ≥ 4) = points réduits, substring seul = 0.
   let score = 0;
   const fullQuery = normalizeSearchText(query);
   const name = normalizeSearchText(fields.name || "");
-  const desc = normalizeSearchText(fields.description || "");
-  const fieldKeywords = (fields.keywords || []).map(k => normalizeSearchText(k));
-  const category = normalizeSearchText(fields.category || "");
+  const nameTokens = new Set(name.split(" ").filter(Boolean));
+  const descTokens = new Set(normalizeSearchText(fields.description || "").split(" ").filter(Boolean));
+  const categoryTokens = new Set(normalizeSearchText(fields.category || "").split(" ").filter(Boolean));
+  const fieldKeywordTokens = new Set(
+    (fields.keywords || []).flatMap((k) => normalizeSearchText(k).split(" ").filter(Boolean))
+  );
 
-  // Exact match in name = highest score
-  if (name.includes(fullQuery)) {
+  // Phrase exacte dans le nom (bornes de mots) = plus fort signal
+  if (fullQuery && ` ${name} `.includes(` ${fullQuery} `)) {
     score += 50;
-  }
-  // Starts with query
-  else if (name.startsWith(fullQuery.slice(0, 3))) {
-    score += 30;
+  } else if (fullQuery && name.includes(fullQuery)) {
+    score += 25;
   }
 
-  // Keyword matches
   for (const kw of keywords) {
     if (kw.length < 2) continue;
-    if (name.includes(kw)) score += 15;
-    if (desc.includes(kw)) score += 8;
-    if (fieldKeywords.some(k => k.includes(kw))) score += 12;
-    if (category.includes(kw)) score += 10;
+    if (nameTokens.has(kw)) score += 15;
+    else if (kw.length >= 4 && [...nameTokens].some((t) => t.startsWith(kw))) score += 7;
+    if (fieldKeywordTokens.has(kw)) score += 12;
+    if (categoryTokens.has(kw)) score += 10;
+    else if (kw.length >= 4 && [...categoryTokens].some((t) => t.startsWith(kw))) score += 4;
+    if (descTokens.has(kw)) score += 5;
+    else if (kw.length >= 5 && [...descTokens].some((t) => t.startsWith(kw))) score += 2;
   }
 
   return score;
@@ -77,6 +85,21 @@ function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): nu
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/** P1 : embedding de requête pondéré par l'IDF du corpus (repli sans IDF). */
+async function embedQueryWithIdf(ctx: any, text: string): Promise<number[]> {
+  const tokens = tokenizeWords(text);
+  if (tokens.length === 0) return embedQuery(text);
+  const [idfEntries, meta] = await Promise.all([
+    ctx.runQuery(internal.embeddingBackfill._getIdfForTokens, { tokens }),
+    ctx.runQuery(internal.embeddingBackfill._getEmbeddingMeta, {}),
+  ]);
+  const idfMap = new Map(idfEntries.map((e) => [e.token, e.idf]));
+  return embedQuery(text, {
+    idfForToken: (t: string) => idfMap.get(t),
+    defaultIdf: meta?.avgIdf,
+  });
 }
 
 export const _getProductsBatch = internalQuery({
@@ -296,7 +319,7 @@ export const searchProductsNative = action({
     const productVectorScores = new Map<string, number>();
     if (hasQuery) {
       try {
-        const vector = embedQuery(searchQuery);
+        const vector = await embedQueryWithIdf(ctx, searchQuery);
         if (vector.some((v) => v !== 0)) {
           const hits = await ctx.vectorSearch("products", "searchByEmbedding", {
             vector,
@@ -352,8 +375,8 @@ export const searchProductsNative = action({
           category: p.category,
         });
         const vs = productVectorScores.get(String(p._id)) ?? 0;
-        p._score = lexical + Math.max(0, vs) * 30;
-        return lexical > 0 || vs > 0.2;
+        p._score = lexical + Math.max(0, vs - 0.15) * 25;
+        return lexical > 0 || vs >= 0.45;
       });
     } else {
       // No query = give base score for sorting
@@ -587,7 +610,7 @@ export const searchSuppliersNative = action({
     const supplierVectorScores = new Map<string, number>();
     if (hasQuery) {
       try {
-        const vector = embedQuery(searchQuery);
+        const vector = await embedQueryWithIdf(ctx, searchQuery);
         if (vector.some((v) => v !== 0)) {
           const hits = await ctx.vectorSearch("suppliers", "searchByEmbedding", {
             vector,
@@ -649,28 +672,30 @@ export const searchSuppliersNative = action({
         let score = 0;
         const fullQuery = normalizeSearchText(searchQuery);
         const name = normalizeSearchText(s.business_name || "");
-        const desc = normalizeSearchText(s.description || "");
-        const category = normalizeSearchText(s.category || "");
-        const city = normalizeSearchText(s.city || "");
-        const state = normalizeSearchText(s.state || "");
+        const nameTokens = new Set(name.split(" ").filter(Boolean));
+        const descTokens = new Set(normalizeSearchText(s.description || "").split(" ").filter(Boolean));
+        const categoryTokens = new Set(normalizeSearchText(s.category || "").split(" ").filter(Boolean));
+        const cityTokens = new Set(normalizeSearchText(s.city || "").split(" ").filter(Boolean));
+        const stateTokens = new Set(normalizeSearchText(s.state || "").split(" ").filter(Boolean));
 
-        // Exact name match
-        if (name.includes(fullQuery)) score += 50;
-        else if (name.startsWith(fullQuery.slice(0, 3))) score += 30;
+        // Phrase exacte dans le nom (bornes de mots), scoring par jetons entiers (P1)
+        if (fullQuery && ` ${name} `.includes(` ${fullQuery} `)) score += 50;
+        else if (fullQuery && name.includes(fullQuery)) score += 25;
 
-        // Keyword matches
         for (const kw of keywords) {
           if (kw.length < 2) continue;
-          if (name.includes(kw)) score += 15;
-          if (desc.includes(kw)) score += 8;
-          if (category.includes(kw)) score += 12;
-          if (city.includes(kw)) score += 10;
-          if (state.includes(kw)) score += 5;
+          if (nameTokens.has(kw)) score += 15;
+          else if (kw.length >= 4 && [...nameTokens].some((t) => t.startsWith(kw))) score += 7;
+          if (descTokens.has(kw)) score += 8;
+          if (categoryTokens.has(kw)) score += 12;
+          else if (kw.length >= 4 && [...categoryTokens].some((t) => t.startsWith(kw))) score += 4;
+          if (cityTokens.has(kw)) score += 10;
+          if (stateTokens.has(kw)) score += 5;
         }
 
         const vs = supplierVectorScores.get(String(s._id)) ?? 0;
-        s._score = score + Math.max(0, vs) * 30;
-        return score > 0 || vs > 0.2;
+        s._score = score + Math.max(0, vs - 0.15) * 25;
+        return score > 0 || vs >= 0.45;
       });
     } else {
       scored.forEach(s => {

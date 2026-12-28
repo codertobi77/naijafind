@@ -3,6 +3,16 @@ import { v } from 'convex/values';
 import { EMBEDDING_DIMENSIONS } from "./embeddings";
 
 export default defineSchema({
+  // IDF corpus pour les embeddings (embeddingBackfill.computeCorpusIdf)
+  embeddingIdf: defineTable({
+    token: v.string(),
+    idf: v.float64(),
+  }).index("token", ["token"]),
+  embeddingMeta: defineTable({
+    key: v.string(),
+    totalDocs: v.float64(),
+    avgIdf: v.float64(),
+  }).index("key", ["key"]),
   users: defineTable({
     email: v.optional(v.string()),
     phone: v.optional(v.string()),
