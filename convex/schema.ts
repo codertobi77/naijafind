@@ -1,5 +1,6 @@
 import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
+import { EMBEDDING_DIMENSIONS } from "./embeddings";
 
 export default defineSchema({
   users: defineTable({
@@ -51,6 +52,7 @@ export default defineSchema({
     subscriptionExpiresAt: v.optional(v.string()), // Date ISO de fin d'abonnement
     featuredUntil: v.optional(v.string()), // Date ISO de fin du statut Vitrine
     expiryReminderSentAt: v.optional(v.string()), // Date ISO du dernier rappel d'expiration envoyé (idempotence du cron)
+    embedding: v.optional(v.array(v.float64())), // Recherche vectorielle (embeddings.ts ; backfill via embeddingBackfill)
   })
     .index("userId", ["userId"])
     .index("approved", ["approved"])
@@ -62,7 +64,8 @@ export default defineSchema({
     .index("approved_category", ["approved", "category"])
     .index("city", ["city"])
     .index("state", ["state"])
-    .searchIndex("searchByBusinessName", { searchField: "business_name", filterFields: ["approved", "category"] }),
+    .searchIndex("searchByBusinessName", { searchField: "business_name", filterFields: ["approved", "category"] })
+    .vectorIndex("searchByEmbedding", { vectorField: "embedding", dimensions: EMBEDDING_DIMENSIONS, filterFields: ["approved", "category"] }),
   products: defineTable({
     supplierId: v.string(),
     name: v.string(),
@@ -77,6 +80,7 @@ export default defineSchema({
     originalLanguage: v.optional(v.string()), // Source language for translation: 'en', 'fr', etc.
     isSearchable: v.optional(v.boolean()), // Whether product appears in search results
     translations: v.optional(v.any()), // TEMPORARY: for migration cleanup only
+    embedding: v.optional(v.array(v.float64())), // Recherche vectorielle (embeddings.ts ; backfill via embeddingBackfill)
     created_at: v.string(),
     updated_at: v.string(),
   })
@@ -86,7 +90,8 @@ export default defineSchema({
     .index("isSearchable", ["isSearchable"])
     .index("status_category", ["status", "category"])
     // P1 : index de recherche plein-texte (utilisé par searchNative en rappel fusionné au scan)
-    .searchIndex("searchByName", { searchField: "name", filterFields: ["category", "status", "isSearchable"] }),
+    .searchIndex("searchByName", { searchField: "name", filterFields: ["category", "status", "isSearchable"] })
+    .vectorIndex("searchByEmbedding", { vectorField: "embedding", dimensions: EMBEDDING_DIMENSIONS, filterFields: ["category", "status", "isSearchable"] }),
   reviews: defineTable({
     supplierId: v.string(),
     userId: v.string(),

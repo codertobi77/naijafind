@@ -531,6 +531,7 @@ export default function ProductSearchPage() {
           product={selectedProduct}
           isOpen={!!selectedProduct}
           onClose={() => setSelectedProduct(null)}
+          onSelectProduct={(p) => setSelectedProduct(p)}
         />
       )}
     </div>
@@ -542,13 +543,27 @@ function ProductDetailsModal({
   product,
   isOpen,
   onClose,
+  onSelectProduct,
 }: {
   product: ProductResult;
   isOpen: boolean;
   onClose: () => void;
+  onSelectProduct?: (p: ProductResult) => void;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+
+  // P1 : produits similaires (recommandations vectorielles canoniques)
+  const getSimilarProductsAction = useAction(api.recommendations.getSimilarProducts);
+  const [similarProducts, setSimilarProducts] = useState<any[]>([]);
+  useEffect(() => {
+    if (!isOpen || !product?._id) return;
+    let cancelled = false;
+    getSimilarProductsAction({ productId: product._id as Id<"products">, limit: 6 })
+      .then((r) => { if (!cancelled) setSimilarProducts(r.products || []); })
+      .catch(() => { if (!cancelled) setSimilarProducts([]); });
+    return () => { cancelled = true; };
+  }, [isOpen, product?._id, getSimilarProductsAction]);
 
   const potentialSuppliers: SupplierSnapshot[] =
     (product as any).suppliers || (product as any).potentialSuppliers || [];
@@ -661,6 +676,38 @@ function ProductDetailsModal({
                   <i className="ri-information-line mr-2" />
                   {t('products.no_suppliers_found')}
                 </p>
+              </div>
+            )}
+
+            {/* P1 : produits similaires (recommandations vectorielles) */}
+            {similarProducts.length > 0 && onSelectProduct && (
+              <div className="mt-6 mb-6">
+                <h3 className="text-lg font-semibold text-gray-900 mb-3">
+                  {t('products.similar_title', 'Produits similaires')}
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {similarProducts.map((sp: any) => (
+                    <button
+                      key={sp._id}
+                      type="button"
+                      onClick={() => onSelectProduct({ ...sp, potentialSuppliers: [] })}
+                      className="text-left p-3 bg-gray-50 rounded-xl hover:bg-gray-100 transition-colors"
+                    >
+                      <EntityImage
+                        type="product"
+                        src={sp.images?.[0]}
+                        name={sp.name}
+                        category={sp.category}
+                        size="md"
+                        className="rounded-lg mb-2"
+                      />
+                      <p className="truncate text-sm font-medium text-gray-900">{sp.name}</p>
+                      {sp.price !== undefined && (
+                        <p className="text-sm text-green-700 font-semibold">{sp.price} FCFA</p>
+                      )}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 

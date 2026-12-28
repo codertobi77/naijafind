@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { useMutation } from 'convex/react';
+import { useMutation, useAction } from 'convex/react';
 import { api } from '@convex/_generated/api';
 import { useConvexQuerySkippable, useConvexQuery } from '../../hooks/useConvexQuery';
 import { useTranslation } from 'react-i18next';
@@ -325,13 +325,19 @@ export default function SupplierDetail() {
   const productsData = productsQueryResult.data || [];
   const productsLoading = productsQueryResult.isLoading || false;
   
-  // Fetch similar suppliers based on category
-  const [supplierCategory, setSupplierCategory] = useState<string | null>(null);
-  const { data: similarSuppliersData } = useConvexQuerySkippable(
-    supplierCategory ? api.suppliers.searchSuppliers : 'skip',
-    supplierCategory ? { category: supplierCategory, limit: BigInt(4) } : undefined,
-    { staleTime: 10 * 60 * 1000 } // Cache similar suppliers for 10 minutes
-  );
+  // P1 (unification) : fournisseurs similaires via le canonique
+  // recommendations (vectoriel + repli catégorie), au lieu de la recherche
+  // par catégorie seule (suppliers.searchSuppliers).
+  const getSimilarSuppliersAction = useAction(api.recommendations.getSimilarSuppliers);
+  const [similarSuppliersData, setSimilarSuppliersData] = useState<any>(null);
+  useEffect(() => {
+    if (!supplierId) return;
+    let cancelled = false;
+    getSimilarSuppliersAction({ supplierId: supplierId as Id<"suppliers">, limit: 6 })
+      .then((r) => { if (!cancelled) setSimilarSuppliersData(r); })
+      .catch(() => { if (!cancelled) setSimilarSuppliersData({ suppliers: [] }); });
+    return () => { cancelled = true; };
+  }, [supplierId, getSimilarSuppliersAction]);
 
   const [activeTab, setActiveTab] = useState('overview');
   const [showContactForm, setShowContactForm] = useState(false);
@@ -364,12 +370,7 @@ export default function SupplierDetail() {
       image_url: `${s.business_name || s.name} ${s.category} business Nigeria`,
     }));
   
-  // Update category when supplier data is loaded
-  useEffect(() => {
-    if (supplier?.category && supplier.category !== supplierCategory) {
-      setSupplierCategory(supplier.category);
-    }
-  }, [supplier?.category, supplierCategory]);
+
 
 
   const getDirections = () => {

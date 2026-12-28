@@ -1,6 +1,7 @@
 import { action, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
+import { embedQuery, normalizeSearchText } from "./embeddings";
 
 // ==========================================
 // NATIVE SEARCH SYSTEM - NO TYPESENSE
@@ -15,8 +16,9 @@ function extractSearchKeywords(query: string): string[] {
     "a","an","the","and","or","of","for","to","in","on","at","by","with",
     "avec","pour","de","des","du","la","le","les","un","une","et","ou","au","aux"
   ]);
-  const normalized = query.toLowerCase().trim().replace(/\s+/g, " ");
-  const tokens = normalized.split(/[\s,;:\-|\/\(\)\[\]\{\}_\*\.]+/);
+  // P1 : normalisation sans accents (FR/EN) — « téléphone » = « telephone »
+  const normalized = normalizeSearchText(query);
+  const tokens = normalized.split(/\s+/);
   const keywords = tokens.filter(
     (t) => t.length > 1 && !STOP_WORDS.has(t) && !/^\d+$/.test(t)
   );
@@ -32,11 +34,11 @@ function calculateTextScore(
   fields: { name?: string; description?: string; keywords?: string[]; category?: string }
 ): number {
   let score = 0;
-  const fullQuery = query.toLowerCase().trim();
-  const name = (fields.name || "").toLowerCase();
-  const desc = (fields.description || "").toLowerCase();
-  const fieldKeywords = (fields.keywords || []).map(k => k.toLowerCase());
-  const category = (fields.category || "").toLowerCase();
+  const fullQuery = normalizeSearchText(query);
+  const name = normalizeSearchText(fields.name || "");
+  const desc = normalizeSearchText(fields.description || "");
+  const fieldKeywords = (fields.keywords || []).map(k => normalizeSearchText(k));
+  const category = normalizeSearchText(fields.category || "");
 
   // Exact match in name = highest score
   if (name.includes(fullQuery)) {
@@ -127,6 +129,34 @@ export const _getProductsBatch = internalQuery({
  * P1 : rappel par index de recherche plein-texte (nom) — fusionné au scan
  * par mots-clés dans les actions natives (union dédupliquée, avant scoring).
  */
+/**
+ * P1 : chargement des produits par IDs (résultats vectoriels) — mêmes champs
+ * que _getProductsBatch, sans l'embedding (payload allégé).
+ */
+export const _getProductsByIds = internalQuery({
+  args: { ids: v.array(v.id("products")) },
+  handler: async (ctx, args) => {
+    const docs = await Promise.all(args.ids.map((id) => ctx.db.get(id)));
+    return docs
+      .filter((d): d is NonNullable<typeof d> => d !== null)
+      .map((p) => ({
+        _id: p._id,
+        name: p.name,
+        description: p.description,
+        shortDescription: p.shortDescription,
+        price: p.price,
+        stock: p.stock,
+        status: p.status,
+        category: p.category,
+        keywords: p.keywords,
+        images: p.images,
+        supplierId: p.supplierId,
+        isSearchable: p.isSearchable,
+        created_at: p.created_at,
+      }));
+  },
+});
+
 export const _searchProductsByName = internalQuery({
   args: {
     q: v.string(),
@@ -261,6 +291,37 @@ export const searchProductsNative = action({
       }
     }
 
+    // P1 : rappel vectoriel (embeddings locaux) fusionné au corpus ; les
+    // scores de similarité sont conservés pour bonifier le score lexical.
+    const productVectorScores = new Map<string, number>();
+    if (hasQuery) {
+      try {
+        const vector = embedQuery(searchQuery);
+        if (vector.some((v) => v !== 0)) {
+          const hits = await ctx.vectorSearch("products", "searchByEmbedding", {
+            vector,
+            limit: 100,
+            filter: (q: any) =>
+              args.category
+                ? q.and(q.eq("category", args.category), q.eq("isSearchable", true))
+                : q.eq("isSearchable", true),
+          });
+          for (const hit of hits) productVectorScores.set(String(hit._id), hit._score);
+          if (hits.length > 0) {
+            const docs = await ctx.runQuery(internal.searchNative._getProductsByIds, {
+              ids: hits.map((h) => h._id),
+            });
+            const seen = new Set(rawProducts.map((p: any) => String(p._id)));
+            for (const d of docs) {
+              if (!seen.has(String(d._id))) rawProducts.push(d);
+            }
+          }
+        }
+      } catch (vectorError) {
+        console.error("product vector search failed:", vectorError);
+      }
+    }
+
     type ScoredProduct = {
       _id: string;
       name: string;
@@ -281,17 +342,18 @@ export const searchProductsNative = action({
 
     let scored: ScoredProduct[] = rawProducts.map(p => ({ ...p, _score: 0, _supplier: null }));
 
-    // Apply text search and calculate scores
+    // Apply text search and calculate scores (P1 : + boost vectoriel)
     if (hasQuery) {
       scored = scored.filter(p => {
-        const score = calculateTextScore(searchQuery, keywords, {
+        const lexical = calculateTextScore(searchQuery, keywords, {
           name: p.name,
           description: p.description,
           keywords: p.keywords,
           category: p.category,
         });
-        p._score = score;
-        return score > 0;
+        const vs = productVectorScores.get(String(p._id)) ?? 0;
+        p._score = lexical + Math.max(0, vs) * 30;
+        return lexical > 0 || vs > 0.2;
       });
     } else {
       // No query = give base score for sorting
@@ -521,6 +583,38 @@ export const searchSuppliersNative = action({
       }
     }
 
+    // P1 : rappel vectoriel fournisseurs fusionné (scores conservés pour boost)
+    const supplierVectorScores = new Map<string, number>();
+    if (hasQuery) {
+      try {
+        const vector = embedQuery(searchQuery);
+        if (vector.some((v) => v !== 0)) {
+          const hits = await ctx.vectorSearch("suppliers", "searchByEmbedding", {
+            vector,
+            limit: 100,
+            filter: (q: any) =>
+              args.category
+                ? q.and(q.eq("category", args.category), q.eq("approved", true))
+                : q.eq("approved", true),
+          });
+          for (const hit of hits) supplierVectorScores.set(String(hit._id), hit._score);
+          if (hits.length > 0) {
+            const docs = await ctx.runQuery(internal.suppliers._getSuppliersByIds, {
+              ids: hits.map((h) => h._id),
+            });
+            const seen = new Set(rawSuppliers.map((s: any) => String(s._id)));
+            for (const d of docs as any[]) {
+              if (seen.has(String(d._id))) continue;
+              const { embedding: _emb, ...rest } = d;
+              rawSuppliers.push(rest);
+            }
+          }
+        }
+      } catch (vectorError) {
+        console.error("supplier vector search failed:", vectorError);
+      }
+    }
+
     type ScoredSupplier = {
       _id: string;
       business_name: string;
@@ -553,12 +647,12 @@ export const searchSuppliersNative = action({
     if (hasQuery) {
       scored = scored.filter(s => {
         let score = 0;
-        const fullQuery = searchQuery.toLowerCase();
-        const name = (s.business_name || "").toLowerCase();
-        const desc = (s.description || "").toLowerCase();
-        const category = (s.category || "").toLowerCase();
-        const city = (s.city || "").toLowerCase();
-        const state = (s.state || "").toLowerCase();
+        const fullQuery = normalizeSearchText(searchQuery);
+        const name = normalizeSearchText(s.business_name || "");
+        const desc = normalizeSearchText(s.description || "");
+        const category = normalizeSearchText(s.category || "");
+        const city = normalizeSearchText(s.city || "");
+        const state = normalizeSearchText(s.state || "");
 
         // Exact name match
         if (name.includes(fullQuery)) score += 50;
@@ -574,8 +668,9 @@ export const searchSuppliersNative = action({
           if (state.includes(kw)) score += 5;
         }
 
-        s._score = score;
-        return score > 0;
+        const vs = supplierVectorScores.get(String(s._id)) ?? 0;
+        s._score = score + Math.max(0, vs) * 30;
+        return score > 0 || vs > 0.2;
       });
     } else {
       scored.forEach(s => {
