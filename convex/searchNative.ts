@@ -386,7 +386,7 @@ export const _searchSuppliersByText = internalQuery({
         const id = String(s._id);
         if (seen.has(id)) continue;
         seen.add(id);
-        const { embedding: _embedding, ...doc } = s;
+        const { embedding: _embedding, semanticEmbedding: _semantic, ...doc } = s;
         out.push(doc);
       }
     }

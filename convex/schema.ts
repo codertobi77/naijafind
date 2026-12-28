@@ -1,6 +1,6 @@
 import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
-import { EMBEDDING_DIMENSIONS } from "./embeddings";
+import { EMBEDDING_DIMENSIONS, SEMANTIC_EMBEDDING_DIMENSIONS } from "./embeddings";
 
 export default defineSchema({
   // IDF corpus pour les embeddings (embeddingBackfill.computeCorpusIdf)
@@ -62,7 +62,8 @@ export default defineSchema({
     subscriptionExpiresAt: v.optional(v.string()), // Date ISO de fin d'abonnement
     featuredUntil: v.optional(v.string()), // Date ISO de fin du statut Vitrine
     expiryReminderSentAt: v.optional(v.string()), // Date ISO du dernier rappel d'expiration envoyé (idempotence du cron)
-    embedding: v.optional(v.array(v.float64())), // Recherche vectorielle (embeddings.ts ; backfill via embeddingBackfill)
+    embedding: v.optional(v.array(v.float64())), // Recherche vectorielle locale (embeddings.ts ; backfill via embeddingBackfill)
+    semanticEmbedding: v.optional(v.array(v.float64())), // Embeddings sémantiques externes NVIDIA NIM (nimEmbeddings.ts) — hors chemin chaud recherche
     searchText: v.optional(v.string()), // Doc de recherche dénormalisé (Muse Ember Phase 1 A)
     matchBoost: v.optional(v.float64()), // Feedback devis→poids (respondToQuoteRequest) : multiplicateur appris [-0.3, +0.5]
   })
@@ -78,7 +79,8 @@ export default defineSchema({
     .index("state", ["state"])
     .searchIndex("searchByBusinessName", { searchField: "business_name", filterFields: ["approved", "category"] })
     .searchIndex("searchAllSuppliers", { searchField: "searchText", filterFields: ["approved", "category"] })
-    .vectorIndex("searchByEmbedding", { vectorField: "embedding", dimensions: EMBEDDING_DIMENSIONS, filterFields: ["approved", "category"] }),
+    .vectorIndex("searchByEmbedding", { vectorField: "embedding", dimensions: EMBEDDING_DIMENSIONS, filterFields: ["approved", "category"] })
+    .vectorIndex("semanticByEmbedding", { vectorField: "semanticEmbedding", dimensions: SEMANTIC_EMBEDDING_DIMENSIONS, filterFields: ["approved", "category"] }),
   products: defineTable({
     supplierId: v.string(),
     name: v.string(),
@@ -93,7 +95,8 @@ export default defineSchema({
     originalLanguage: v.optional(v.string()), // Source language for translation: 'en', 'fr', etc.
     isSearchable: v.optional(v.boolean()), // Whether product appears in search results
     translations: v.optional(v.any()), // TEMPORARY: for migration cleanup only
-    embedding: v.optional(v.array(v.float64())), // Recherche vectorielle (embeddings.ts ; backfill via embeddingBackfill)
+    embedding: v.optional(v.array(v.float64())), // Recherche vectorielle locale (embeddings.ts ; backfill via embeddingBackfill)
+    semanticEmbedding: v.optional(v.array(v.float64())), // Embeddings sémantiques externes NVIDIA NIM (nimEmbeddings.ts) — hors chemin chaud recherche
     searchText: v.optional(v.string()), // Doc de recherche dénormalisé (Muse Ember Phase 1 A)
     canonicalKey: v.optional(v.string()), // Taxonomie canonique (taxonomy.ts) : cluster de produits équivalents
     supplierMatchScore: v.optional(v.float64()), // Score d'auto-attribution fournisseur (0-1)
@@ -110,7 +113,8 @@ export default defineSchema({
     // P1 : index de recherche plein-texte (utilisé par searchNative en rappel fusionné au scan)
     .searchIndex("searchByName", { searchField: "name", filterFields: ["category", "status", "isSearchable"] })
     .searchIndex("searchAllProducts", { searchField: "searchText", filterFields: ["category", "status", "isSearchable"] })
-    .vectorIndex("searchByEmbedding", { vectorField: "embedding", dimensions: EMBEDDING_DIMENSIONS, filterFields: ["category", "status", "isSearchable"] }),
+    .vectorIndex("searchByEmbedding", { vectorField: "embedding", dimensions: EMBEDDING_DIMENSIONS, filterFields: ["category", "status", "isSearchable"] })
+    .vectorIndex("semanticByEmbedding", { vectorField: "semanticEmbedding", dimensions: SEMANTIC_EMBEDDING_DIMENSIONS, filterFields: ["category", "status", "isSearchable"] }),
   reviews: defineTable({
     supplierId: v.string(),
     userId: v.string(),

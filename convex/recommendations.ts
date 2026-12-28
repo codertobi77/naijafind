@@ -15,7 +15,7 @@ import type { Id } from "./_generated/dataModel";
 import { calculateMatchScore } from "./productSourcing";
 
 function stripEmbedding(doc: any): any {
-  const { embedding: _embedding, ...rest } = doc ?? {};
+  const { embedding: _embedding, semanticEmbedding: _semantic, ...rest } = doc ?? {};
   return rest;
 }
 
@@ -79,7 +79,35 @@ export const getSimilarProducts = action({
     const seen = new Set<string>([String(args.productId)]);
     const out: any[] = [];
 
-    if (product.embedding && product.embedding.length > 0) {
+    // Sémantique externe d'abord quand disponible (recommandations uniquement —
+    // jamais sur le chemin chaud de recherche ; aucun appel réseau ici, on
+    // réutilise le vecteur déjà stocké du produit source)
+    if ((product as any).semanticEmbedding && (product as any).semanticEmbedding.length > 0) {
+      try {
+        const hits = await ctx.vectorSearch("products", "semanticByEmbedding", {
+          vector: (product as any).semanticEmbedding,
+          limit: 50,
+          filter: (q: any) => q.eq("isSearchable", true),
+        });
+        if (hits.length > 0) {
+          const docs = await ctx.runQuery(internal.searchNative._getProductsByIds, {
+            ids: hits.map((h) => h._id),
+          });
+          const byId = new Map(docs.map((d: any) => [String(d._id), d]));
+          for (const hit of hits) {
+            const doc = byId.get(String(hit._id));
+            if (!doc || seen.has(String(hit._id))) continue;
+            seen.add(String(hit._id));
+            out.push({ ...doc, similarityScore: hit._score });
+            if (out.length >= limit) break;
+          }
+        }
+      } catch (semanticError) {
+        console.error("getSimilarProducts semantic search failed:", semanticError);
+      }
+    }
+
+    if (out.length === 0 && product.embedding && product.embedding.length > 0) {
       try {
         const hits = await ctx.vectorSearch("products", "searchByEmbedding", {
           vector: product.embedding,
@@ -141,7 +169,33 @@ export const getSimilarSuppliers = action({
     const seen = new Set<string>([String(args.supplierId)]);
     const out: any[] = [];
 
-    if (supplier.embedding && supplier.embedding.length > 0) {
+    // Sémantique externe d'abord quand disponible (cf. getSimilarProducts)
+    if ((supplier as any).semanticEmbedding && (supplier as any).semanticEmbedding.length > 0) {
+      try {
+        const hits = await ctx.vectorSearch("suppliers", "semanticByEmbedding", {
+          vector: (supplier as any).semanticEmbedding,
+          limit: 50,
+          filter: (q: any) => q.eq("approved", true),
+        });
+        if (hits.length > 0) {
+          const docs = await ctx.runQuery(internal.suppliers._getSuppliersByIds, {
+            ids: hits.map((h) => h._id),
+          });
+          const byId = new Map(docs.map((d: any) => [String(d._id), d]));
+          for (const hit of hits) {
+            const doc = byId.get(String(hit._id));
+            if (!doc || seen.has(String(hit._id))) continue;
+            seen.add(String(hit._id));
+            out.push({ ...stripEmbedding(doc), similarityScore: hit._score });
+            if (out.length >= limit) break;
+          }
+        }
+      } catch (semanticError) {
+        console.error("getSimilarSuppliers semantic search failed:", semanticError);
+      }
+    }
+
+    if (out.length === 0 && supplier.embedding && supplier.embedding.length > 0) {
       try {
         const hits = await ctx.vectorSearch("suppliers", "searchByEmbedding", {
           vector: supplier.embedding,

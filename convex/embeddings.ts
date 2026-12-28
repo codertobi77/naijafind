@@ -332,6 +332,95 @@ export function supplierSearchText(doc: {
   ).slice(0, 8000);
 }
 
+// ---------------------------------------------------------------------------
+// Embeddings sémantiques externes (NVIDIA NIM) — HORS chemin chaud recherche.
+// Le système de recherche (searchNative) ne doit JAMAIS appeler ce provider :
+// latence réseau + dépendance externe incompatibles avec le chemin requête.
+// Usage réservé à : backfill/enrichissement asynchrone des documents et aux
+// recommandations (similarité document↔document, hors requête utilisateur).
+// Active uniquement si NIM_API_KEY (ou NVIDIA_API_KEY) est définie sur le
+// déploiement Convex — sinon tout est no-op silencieux.
+// ---------------------------------------------------------------------------
+
+/** Dimensions natives du modèle par défaut (nvidia/nv-embedqa-e5-v5 : 1024). */
+export const SEMANTIC_EMBEDDING_DIMENSIONS = 1024;
+
+export interface NimConfig {
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+}
+
+/**
+ * Configuration NIM depuis l'environnement du déploiement.
+ * - NIM_API_KEY ou NVIDIA_API_KEY (requis)
+ * - NIM_BASE_URL (optionnel, défaut endpoint cloud NVIDIA)
+ * - NIM_EMBED_MODEL (optionnel, défaut nvidia/nv-embedqa-e5-v5 — 1024 dim)
+ * Retourne null si aucune clé : le sémantique est alors désactivé partout.
+ */
+export function getNimConfig(env: Record<string, string | undefined>): NimConfig | null {
+  const apiKey = env.NIM_API_KEY || env.NVIDIA_API_KEY;
+  if (!apiKey) return null;
+  return {
+    apiKey,
+    baseUrl: (env.NIM_BASE_URL || "https://integrate.api.nvidia.com/v1").replace(/\/$/, ""),
+    model: env.NIM_EMBED_MODEL || "nvidia/nv-embedqa-e5-v5",
+  };
+}
+
+export function buildSemanticProductText(doc: {
+  name?: string | null;
+  category?: string | null;
+  keywords?: string[] | null;
+  shortDescription?: string | null;
+  description?: string | null;
+}): string {
+  return [doc.name, doc.category, (doc.keywords || []).join(", "), doc.shortDescription, doc.description]
+    .filter(Boolean)
+    .join(". ")
+    .slice(0, 4000);
+}
+
+export function buildSemanticSupplierText(doc: {
+  business_name?: string | null;
+  category?: string | null;
+  description?: string | null;
+  city?: string | null;
+  state?: string | null;
+}): string {
+  return [doc.business_name, doc.category, doc.city, doc.state, doc.description]
+    .filter(Boolean)
+    .join(". ")
+    .slice(0, 4000);
+}
+
+/**
+ * Parse une réponse OpenAI-compatible /embeddings en validant les dimensions :
+ * tout vecteur malformé ou de mauvaise dimension invalide la réponse entière
+ * (jamais d'écriture d'un vecteur incompatible avec l'index).
+ */
+export function parseNimEmbeddingsResponse(
+  json: any,
+  expectedDims: number = SEMANTIC_EMBEDDING_DIMENSIONS
+): number[][] | null {
+  const data = json?.data;
+  if (!Array.isArray(data) || data.length === 0) return null;
+  const sorted = [...data].sort((a: any, b: any) => (a?.index ?? 0) - (b?.index ?? 0));
+  const out: number[][] = [];
+  for (const item of sorted) {
+    const emb = item?.embedding;
+    if (
+      !Array.isArray(emb) ||
+      emb.length !== expectedDims ||
+      emb.some((v: any) => typeof v !== "number" || !Number.isFinite(v))
+    ) {
+      return null;
+    }
+    out.push(emb);
+  }
+  return out;
+}
+
 /** Similarité cosinus entre deux vecteurs de même dimension (défensif). */
 export function cosineSimilarity(a: number[], b: number[]): number {
   let dot = 0;

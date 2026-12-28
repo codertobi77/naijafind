@@ -1,7 +1,7 @@
 import { query, mutation, action, internalQuery, internalAction } from "./_generated/server";
 import { v } from "convex/values";
 import { embedSupplierWithCorpusIdf } from "./embeddingBackfill";
-import { supplierSearchText } from "./embeddings";
+import { getNimConfig, supplierSearchText } from "./embeddings";
 import type { PaginationResult } from "convex/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -173,6 +173,10 @@ export const updateSupplierProfile = mutation({
       business_type: args.business_type,
       updated_at: new Date().toISOString(),
     });
+
+    if (getNimConfig(process.env as any)) {
+      await ctx.scheduler.runAfter(0, internal.nimEmbeddings.embedSupplierSemantic, { supplierId: supplier._id });
+    }
 
     return { success: true };
   }
@@ -438,8 +442,9 @@ export const searchSuppliers = action({
     const suppliers = (native.suppliers as any[]).map((s) => {
       const full = byId.get(String(s._id));
       if (!full) return s;
+      const { embedding: _emb, semanticEmbedding: _sem, ...fullDoc } = full;
       return {
-        ...full,
+        ...fullDoc,
         ...(s.distance !== undefined ? { distance: s.distance } : {}),
         relevanceScore: s.relevanceScore,
       };

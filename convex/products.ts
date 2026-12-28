@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { embedProductWithCorpusIdf } from "./embeddingBackfill";
-import { productSearchText } from "./embeddings";
+import { getNimConfig, productSearchText } from "./embeddings";
 import { canonicalKeyForProduct } from "./taxonomy";
 
 export const listProducts = query({
@@ -78,6 +78,10 @@ export const createProduct = mutation({
       updated_at: now,
     });
     
+    // Sémantique externe (arrière-plan uniquement, jamais bloquant)
+    if (getNimConfig(process.env as any)) {
+      await ctx.scheduler.runAfter(0, internal.nimEmbeddings.embedProductSemantic, { productId: id });
+    }
     return { success: true, id };
   }
 });
@@ -142,6 +146,9 @@ export const updateProduct = mutation({
       images: args.images !== undefined ? args.images : prod.images,
       updated_at: new Date().toISOString(),
     });
+    if (getNimConfig(process.env as any)) {
+      await ctx.scheduler.runAfter(0, internal.nimEmbeddings.embedProductSemantic, { productId: args.id });
+    }
     return { success: true };
   }
 });

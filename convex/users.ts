@@ -1,7 +1,7 @@
 import { mutation, query, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import { embedSupplierWithCorpusIdf } from "./embeddingBackfill";
-import { supplierSearchText } from "./embeddings";
+import { getNimConfig, supplierSearchText } from "./embeddings";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 
@@ -255,6 +255,10 @@ export const signUpSupplier = mutation({
       created_at: now,
       updated_at: now,
     });
+
+    if (getNimConfig(process.env as any)) {
+      await ctx.scheduler.runAfter(0, internal.nimEmbeddings.embedSupplierSemantic, { supplierId: id });
+    }
 
     return { id };
   }

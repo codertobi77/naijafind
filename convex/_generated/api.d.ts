@@ -29,6 +29,7 @@ import type * as messages from "../messages.js";
 import type * as migration from "../migration.js";
 import type * as migrations from "../migrations.js";
 import type * as moneroo from "../moneroo.js";
+import type * as nimEmbeddings from "../nimEmbeddings.js";
 import type * as notificationUtils from "../notificationUtils.js";
 import type * as notifications from "../notifications.js";
 import type * as payments from "../payments.js";
@@ -87,6 +88,7 @@ declare const fullApi: ApiFromModules<{
   migration: typeof migration;
   migrations: typeof migrations;
   moneroo: typeof moneroo;
+  nimEmbeddings: typeof nimEmbeddings;
   notificationUtils: typeof notificationUtils;
   notifications: typeof notifications;
   payments: typeof payments;
