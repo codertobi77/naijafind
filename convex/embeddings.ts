@@ -299,6 +299,39 @@ export function supplierTokens(doc: {
   );
 }
 
+/**
+ * Doc de recherche dénormalisé (architecture Muse Ember — Phase 1 A) :
+ * nom + mots-clés + catégorie + description concaténés pour un unique
+ * `searchIndex` multi-champs. Normalisé (accents pliés) à l'écriture.
+ */
+export function productSearchText(doc: {
+  name?: string | null;
+  keywords?: string[] | null;
+  category?: string | null;
+  shortDescription?: string | null;
+  description?: string | null;
+}): string {
+  return normalizeSearchText(
+    [doc.name, doc.name, doc.category, (doc.keywords || []).join(" "), doc.shortDescription, doc.description]
+      .filter(Boolean)
+      .join(" ")
+  ).slice(0, 8000);
+}
+
+export function supplierSearchText(doc: {
+  business_name?: string | null;
+  category?: string | null;
+  city?: string | null;
+  state?: string | null;
+  description?: string | null;
+}): string {
+  return normalizeSearchText(
+    [doc.business_name, doc.business_name, doc.category, doc.city, doc.state, doc.description]
+      .filter(Boolean)
+      .join(" ")
+  ).slice(0, 8000);
+}
+
 /** Similarité cosinus entre deux vecteurs de même dimension (défensif). */
 export function cosineSimilarity(a: number[], b: number[]): number {
   let dot = 0;

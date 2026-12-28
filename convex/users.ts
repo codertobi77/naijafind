@@ -1,6 +1,7 @@
 import { mutation, query, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import { embedSupplierWithCorpusIdf } from "./embeddingBackfill";
+import { supplierSearchText } from "./embeddings";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 
@@ -228,6 +229,7 @@ export const signUpSupplier = mutation({
     const id = await ctx.db.insert("suppliers", {
       userId: identity.tokenIdentifier,
       embedding: await embedSupplierWithCorpusIdf(ctx, args),
+      searchText: supplierSearchText(args),
       business_name: args.business_name,
       email: args.email,
       phone: args.phone,

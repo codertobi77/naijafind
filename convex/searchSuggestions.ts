@@ -12,7 +12,7 @@ export const _getApprovedSuppliersLight = internalQuery({
     const suppliers = await ctx.db
       .query("suppliers")
       .withIndex("approved", (q) => q.eq("approved", true))
-      .take(5000); // Limit to prevent timeout
+      .take(1000); // P1 : home suggestions — borne réduite (3000 fournisseurs en prod, 1000 suffisent pour 100 termes/lieux)
     
     // Return only necessary fields to minimize bandwidth
     return suppliers.map(s => ({

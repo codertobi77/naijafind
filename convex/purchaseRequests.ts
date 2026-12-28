@@ -5,6 +5,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { isNotifiableUserId } from "./notificationUtils";
 import { XPRESS_PRICING, XPRESS_COMMISSION_RATE } from "./pricing";
+import { expandSynonymTokens, normalizeSearchText, synonymCanonical } from "./embeddings";
 
 // P1 : ensemble fermé des statuts de demande d'achat (validation handler —
 // le schéma reste v.string() pour compatibilité avec les données existantes)
@@ -856,66 +857,83 @@ export const _findMatchingSuppliers = internalQuery({
   },
   handler: async (ctx, args) => {
     const limit = Math.min(args.limit ?? 20, 50);
-    const descLower = args.description.toLowerCase();
-    const locationLower = (args.location || '').toLowerCase();
-    
-    // Extract keywords from description
-    const keywords = descLower
-      .split(/[\s,;:\-]+/)
-      .filter(word => word.length > 2 && !['the', 'and', 'for', 'with', 'this', 'that'].includes(word));
-    
-    // Get approved suppliers
-    const allSuppliers = await ctx.db
-      .query("suppliers")
-      .withIndex("approved", (q) => q.eq("approved", true))
-      .take(500); // Limit to prevent timeout
-    
-    // Score and filter suppliers
+    const locationLower = normalizeSearchText(args.location || "");
+    const baseTerms = normalizeSearchText(args.description)
+      .split(" ")
+      .filter((t) => t.length >= 2)
+      .slice(0, 4);
+    const primaries = baseTerms;
+    const keywords = [...new Set(expandSynonymTokens(baseTerms))].slice(0, 12);
+
+    // Muse Ember Phase 2 : rappel par index searchAllSuppliers (au lieu de
+    // take(500) en début de table), union des termes en parallèle.
+    const batches = await Promise.all(
+      (keywords.slice(0, 4).length > 0 ? keywords.slice(0, 4) : ["a"]).map((term) =>
+        ctx.db
+          .query("suppliers")
+          .withSearchIndex("searchAllSuppliers", (q) => q.search("searchText", term).eq("approved", true))
+          .take(100)
+      )
+    );
+    const unique = new Map<string, any>();
+    for (const hits of batches) {
+      for (const s of hits) unique.set(String(s._id), s);
+    }
+    let allSuppliers = [...unique.values()];
+    if (allSuppliers.length === 0) {
+      // Repli si le doc dénormalisé n'est pas encore backfillé
+      allSuppliers = await ctx.db
+        .query("suppliers")
+        .withIndex("approved", (q) => q.eq("approved", true))
+        .take(500);
+    }
+
     const scoredSuppliers = allSuppliers
-      .map(supplier => {
+      .map((supplier) => {
+        const details: string[] = [];
         let score = 0;
-        
-        // Category match
-        const categoryLower = (supplier.category || '').toLowerCase();
-        if (keywords.some(kw => categoryLower.includes(kw))) {
-          score += 50;
-        }
-        
-        // Business name match
-        const nameLower = (supplier.business_name || '').toLowerCase();
-        if (keywords.some(kw => nameLower.includes(kw))) {
-          score += 30;
-        }
-        
-        // Description match
-        const desc = (supplier.description || '').toLowerCase();
+        const catTokens = new Set(normalizeSearchText(supplier.category || "").split(" "));
+        const nameTokens = new Set(normalizeSearchText(supplier.business_name || "").split(" "));
+        const descTokens = new Set(normalizeSearchText(supplier.description || "").split(" "));
+        const cityTokens = new Set(normalizeSearchText(supplier.city || "").split(" "));
+        const stateTokens = new Set(normalizeSearchText(supplier.state || "").split(" "));
+        const matchedPrimaries = new Set<string>();
+
         for (const kw of keywords) {
-          if (desc.includes(kw)) {
-            score += 10;
+          const factor = primaries.includes(kw) ? 1 : 0.75;
+          let matched = false;
+          if (catTokens.has(kw)) { score += 50 * factor; matched = true; }
+          if (nameTokens.has(kw)) { score += 30 * factor; matched = true; }
+          if (descTokens.has(kw)) { score += 10 * factor; matched = true; }
+          if (matched) {
+            const canonical = synonymCanonical(kw) ?? kw;
+            for (const p of primaries) {
+              if (p === kw || synonymCanonical(p) === canonical) matchedPrimaries.add(p);
+            }
           }
         }
-        
-        // Location match
-        const cityLower = (supplier.city || '').toLowerCase();
-        const stateLower = (supplier.state || '').toLowerCase();
-        if (cityLower && locationLower.includes(cityLower)) {
-          score += 40;
+        if (matchedPrimaries.size > 0) details.push(`concepts:${matchedPrimaries.size}/${primaries.length}`);
+        if (primaries.length > 1) {
+          score *= 0.35 + 0.65 * (matchedPrimaries.size / primaries.length);
         }
-        if (stateLower && locationLower.includes(stateLower)) {
-          score += 30;
-        }
-        
-        // Boost for verified/featured suppliers
-        if (supplier.verified) score += 20;
-        if (supplier.featured) score += 15;
-        if (supplier.rating) score += Math.round(supplier.rating * 5);
-        
-        return { ...supplier, matchScore: score };
+
+        const city = normalizeSearchText(supplier.city || "");
+        const state = normalizeSearchText(supplier.state || "");
+        if (locationLower && city && locationLower.includes(city)) { score += 40; details.push("ville"); }
+        if (locationLower && state && locationLower.includes(state)) { score += 30; details.push("etat"); }
+        if (supplier.verified) { score += 20; details.push("verifie"); }
+        if (supplier.featured) { score += 10; details.push("vitrine"); }
+        if (supplier.rating) score += Math.round(supplier.rating * 4);
+        const reviews = Number(supplier.reviews_count ?? 0);
+        if (reviews > 0) score += Math.min(10, Math.round(reviews / 10));
+
+        const { embedding: _emb, searchText: _st, ...doc } = supplier;
+        return { ...doc, matchScore: Math.round(score * 10) / 10, matchDetails: details };
       })
-      .filter(s => s.matchScore > 0)
-      .sort((a, b) => b.matchScore - a.matchScore)
+      .filter((s: any) => s.matchScore > 0)
+      .sort((a: any, b: any) => b.matchScore - a.matchScore)
       .slice(0, limit);
-    
+
     return scoredSuppliers;
   },
 });

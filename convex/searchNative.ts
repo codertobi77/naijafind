@@ -1,7 +1,7 @@
 import { action, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { embedQuery, expandSynonymTokens, normalizeSearchText, synonymCanonical, tokenizeWords } from "./embeddings";
+import { embedQuery, expandSynonymTokens, normalizeSearchText, stemToken, synonymCanonical, tokenizeWords } from "./embeddings";
 
 // ==========================================
 // NATIVE SEARCH SYSTEM - NO TYPESENSE
@@ -226,6 +226,102 @@ export const _getProductsByIds = internalQuery({
   },
 });
 
+/**
+ * Muse Ember Phase 1 A : rappel plein-texte sur le doc dénormalisé
+ * `searchText` (nom + mots-clés + catégorie + description).
+ */
+export const _searchProductsByText = internalQuery({
+  args: {
+    q: v.string(),
+    category: v.optional(v.string()),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const limit = Math.min(args.limit ?? 300, 500);
+    // Un seul q.search() sur le blob concaténé exige une phrase contiguë —
+    // « robe femme » ou « montre » rataient les documents. On interroge
+    // chaque mot en parallèle (max 4) et on unionne par _id (Muse Ember A).
+    // Extension du rappel aux synonymes FR/EN + stems (max 6 termes en parallèle) :
+    // « montre » doit retrouver « Watch », « perruque » → « Wig », sans scanner la table.
+    const baseTerms = normalizeSearchText(args.q).split(" ").filter((t) => t.length >= 2).slice(0, 3);
+    const terms = [...new Set(expandSynonymTokens(baseTerms).flatMap((t) => [t, stemToken(t)]))].slice(0, 6);
+    const batches = await Promise.all(
+      (terms.length > 0 ? terms : [normalizeSearchText(args.q)]).map((term) =>
+        ctx.db
+          .query("products")
+          .withSearchIndex("searchAllProducts", (q) => {
+            let builder = q.search("searchText", term).eq("isSearchable", true);
+            if (args.category) builder = builder.eq("category", args.category);
+            return builder;
+          })
+          .take(limit)
+      )
+    );
+    const seen = new Set<string>();
+    const out: any[] = [];
+    for (const hits of batches) {
+      for (const p of hits) {
+        const id = String(p._id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        out.push({
+          _id: p._id,
+          name: p.name,
+          description: p.description,
+          shortDescription: p.shortDescription,
+          price: p.price,
+          stock: p.stock,
+          status: p.status,
+          category: p.category,
+          keywords: p.keywords,
+          images: p.images,
+          supplierId: p.supplierId,
+          isSearchable: p.isSearchable,
+          created_at: p.created_at,
+        });
+      }
+    }
+    return out;
+  },
+});
+
+export const _searchSuppliersByText = internalQuery({
+  args: {
+    q: v.string(),
+    category: v.optional(v.string()),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const limit = Math.min(args.limit ?? 300, 500);
+    const baseTerms = normalizeSearchText(args.q).split(" ").filter((t) => t.length >= 2).slice(0, 3);
+    const terms = [...new Set(expandSynonymTokens(baseTerms).flatMap((t) => [t, stemToken(t)]))].slice(0, 6);
+    const batches = await Promise.all(
+      (terms.length > 0 ? terms : [normalizeSearchText(args.q)]).map((term) =>
+        ctx.db
+          .query("suppliers")
+          .withSearchIndex("searchAllSuppliers", (q) => {
+            let builder = q.search("searchText", term).eq("approved", true);
+            if (args.category) builder = builder.eq("category", args.category);
+            return builder;
+          })
+          .take(limit)
+      )
+    );
+    const seen = new Set<string>();
+    const out: any[] = [];
+    for (const hits of batches) {
+      for (const s of hits) {
+        const id = String(s._id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const { embedding: _embedding, ...doc } = s;
+        out.push(doc);
+      }
+    }
+    return out;
+  },
+});
+
 export const _searchProductsByName = internalQuery({
   args: {
     q: v.string(),
@@ -330,35 +426,38 @@ export const searchProductsNative = action({
     const primaryKeywords = extractPrimaryKeywords(searchQuery);
     const hasQuery = searchQuery.length > 0;
 
-    // Fetch products in batches (P1 : boucle par curseur, avant un seul
-    // take(500) effectif tronquait le corpus)
-    const BATCH_SIZE = 1000;
+    // Muse Ember Phase 1 A : rappel par index (jamais de scan complet sur
+    // requête textuelle). Le corpus est parcouru en 1 batch borné en mode
+    // navigation (sans q), avec `total` représentant le nombre de candidats
+    // examinés plutôt qu'un comptage exhaustif au-delà de la borne.
     const rawProducts: any[] = [];
-    let productsCursor: string | undefined = undefined;
-    for (let page = 0; page < 20; page++) {
-      const batch = await ctx.runQuery(
-        internal.searchNative._getProductsBatch,
-        { category: args.category, batchSize: BATCH_SIZE, cursor: productsCursor }
-      );
-      rawProducts.push(...batch.products);
-      if (batch.isDone) break;
-      productsCursor = batch.continueCursor;
-    }
-
-    // P1 : fusion du rappel index plein-texte (nom) au corpus scanné
     if (hasQuery) {
       try {
-        const indexHits = await ctx.runQuery(
-          internal.searchNative._searchProductsByName,
-          { q: searchQuery, category: args.category }
+        rawProducts.push(
+          ...(await ctx.runQuery(internal.searchNative._searchProductsByText, {
+            q: searchQuery,
+            category: args.category,
+          }))
         );
-        const seen = new Set(rawProducts.map((p: any) => String(p._id)));
-        for (const hit of indexHits) {
-          if (!seen.has(String(hit._id))) rawProducts.push(hit);
+      } catch (textIndexError) {
+        console.error("searchAllProducts index query failed:", textIndexError);
+        try {
+          rawProducts.push(
+            ...(await ctx.runQuery(internal.searchNative._searchProductsByName, {
+              q: searchQuery,
+              category: args.category,
+            }))
+          );
+        } catch (nameIndexError) {
+          console.error("searchByName index query failed:", nameIndexError);
         }
-      } catch (indexError) {
-        console.error("searchByName index query failed:", indexError);
       }
+    } else {
+      const batch = await ctx.runQuery(internal.searchNative._getProductsBatch, {
+        category: args.category,
+        batchSize: 500,
+      });
+      rawProducts.push(...batch.products);
     }
 
     // P1 : rappel vectoriel (embeddings locaux) fusionné au corpus ; les
@@ -439,21 +538,24 @@ export const searchProductsNative = action({
       return true;
     });
 
-    // Fetch suppliers for products
-    const supplierIds = [...new Set(scored.map(p => p.supplierId))];
+    // Fetch suppliers for products — 1 seul appel groupé (avant : N+1
+    // runQuery par supplierId distinct, parfois des centaines d'allers-retours)
+    const supplierIds = [
+      ...new Set(
+        scored
+          .map((p) => String(p.supplierId || ""))
+          .filter((id) => /^[a-z0-9]{20,}$/i.test(id))
+      ),
+    ];
     const suppliersMap = new Map<string, any>();
-    
-    for (const supplierId of supplierIds) {
+    if (supplierIds.length > 0) {
       try {
-        const supplier = await ctx.runQuery(
-          internal.suppliers._getSupplierByIdInternal,
-          { id: supplierId as any }
-        );
-        if (supplier) {
-          suppliersMap.set(supplierId, supplier);
-        }
-      } catch {
-        // Skip if supplier not found
+        const docs = await ctx.runQuery(internal.suppliers._getSuppliersByIds, {
+          ids: supplierIds as any,
+        });
+        for (const doc of docs as any[]) suppliersMap.set(String(doc._id), doc);
+      } catch (supplierError) {
+        console.error("Batch supplier lookup failed:", supplierError);
       }
     }
 
@@ -624,34 +726,35 @@ export const searchSuppliersNative = action({
     const primaryKeywords = extractPrimaryKeywords(searchQuery);
     const hasQuery = searchQuery.length > 0;
 
-    // Fetch suppliers (P1 : boucle par curseur, cf. _getProductsBatch)
-    const BATCH_SIZE = 1000;
+    // Muse Ember Phase 1 A : rappel par index (pas de scan complet)
     const rawSuppliers: any[] = [];
-    let suppliersCursor: string | undefined = undefined;
-    for (let page = 0; page < 20; page++) {
-      const batch = await ctx.runQuery(
-        internal.searchNative._getSuppliersBatch,
-        { category: args.category, batchSize: BATCH_SIZE, cursor: suppliersCursor }
-      );
-      rawSuppliers.push(...batch.suppliers);
-      if (batch.isDone) break;
-      suppliersCursor = batch.continueCursor;
-    }
-
-    // P1 : fusion du rappel index plein-texte (nom d'entreprise)
     if (hasQuery) {
       try {
-        const indexHits = await ctx.runQuery(
-          internal.searchNative._searchSuppliersByName,
-          { q: searchQuery, category: args.category }
+        rawSuppliers.push(
+          ...(await ctx.runQuery(internal.searchNative._searchSuppliersByText, {
+            q: searchQuery,
+            category: args.category,
+          }))
         );
-        const seen = new Set(rawSuppliers.map((s: any) => String(s._id)));
-        for (const hit of indexHits) {
-          if (!seen.has(String(hit._id))) rawSuppliers.push(hit);
+      } catch (textIndexError) {
+        console.error("searchAllSuppliers index query failed:", textIndexError);
+        try {
+          rawSuppliers.push(
+            ...(await ctx.runQuery(internal.searchNative._searchSuppliersByName, {
+              q: searchQuery,
+              category: args.category,
+            }))
+          );
+        } catch (nameIndexError) {
+          console.error("searchByBusinessName index query failed:", nameIndexError);
         }
-      } catch (indexError) {
-        console.error("searchByBusinessName index query failed:", indexError);
       }
+    } else {
+      const batch = await ctx.runQuery(internal.searchNative._getSuppliersBatch, {
+        category: args.category,
+        batchSize: 500,
+      });
+      rawSuppliers.push(...batch.suppliers);
     }
 
     // P1 : rappel vectoriel fournisseurs fusionné (scores conservés pour boost)

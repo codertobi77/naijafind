@@ -47,6 +47,7 @@ import type * as recommendations from "../recommendations.js";
 import type * as reviews from "../reviews.js";
 import type * as searchNative from "../searchNative.js";
 import type * as searchSuggestions from "../searchSuggestions.js";
+import type * as searchTextBackfill from "../searchTextBackfill.js";
 import type * as sendEmail from "../sendEmail.js";
 import type * as statsOptimized from "../statsOptimized.js";
 import type * as supplierFlow from "../supplierFlow.js";
@@ -103,6 +104,7 @@ declare const fullApi: ApiFromModules<{
   reviews: typeof reviews;
   searchNative: typeof searchNative;
   searchSuggestions: typeof searchSuggestions;
+  searchTextBackfill: typeof searchTextBackfill;
   sendEmail: typeof sendEmail;
   statsOptimized: typeof statsOptimized;
   supplierFlow: typeof supplierFlow;
