@@ -12,7 +12,7 @@
  * un appel API (action) de même dimension — index et consommateurs inchangés.
  */
 
-export const EMBEDDING_DIMENSIONS = 128;
+export const EMBEDDING_DIMENSIONS = 256;
 
 const EMBEDDING_STOP_WORDS = new Set([
   "a", "an", "the", "and", "or", "of", "for", "to", "in", "on", "at", "by", "with",

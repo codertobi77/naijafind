@@ -32,13 +32,51 @@ function extractSearchKeywords(query: string): string[] {
 }
 
 /**
+ * Distance d'édition ≤ 1 (un caractère inséré/supprimé/substitué) — tolérance
+ * typo pour les jetons longs (>= 5), utilisée en repli du scoring lexical.
+ */
+function editDistanceAtMostOne(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  if (a === b) return true;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    edits++;
+    if (edits > 1) return false;
+    if (a.length > b.length) i++;
+    else if (b.length > a.length) j++;
+    else {
+      i++;
+      j++;
+    }
+  }
+  edits += a.length - i + (b.length - j);
+  return edits <= 1;
+}
+
+function fuzzyTokenMatch(kw: string, tokens: Iterable<string>): boolean {
+  if (kw.length < 5) return false;
+  for (const t of tokens) {
+    if (Math.abs(t.length - kw.length) <= 1 && editDistanceAtMostOne(kw, t)) return true;
+  }
+  return false;
+}
+
+/**
  * Calculate relevance score for text matching
  */
 function calculateTextScore(
   query: string,
   keywords: string[],
   fields: { name?: string; description?: string; keywords?: string[]; category?: string },
-  primaryKeywords?: string[]
+  primaryKeywords?: string[],
+  opts?: { idfFor?: (kw: string) => number | undefined; avgIdf?: number }
 ): number {
   // P1 (durcissement) : scoring sur jetons entiers — l'ancien
   // `includes()` + préfixe 3 lettres promouvait « Money » pour « montre »
@@ -72,13 +110,20 @@ function calculateTextScore(
   const matchedPrimaries = new Set<string>();
   for (const kw of keywords) {
     if (kw.length < 2) continue;
-    const factor = primarySet.has(kw) ? 1 : 0.75;
+    // Synonymes à 75 % ; pondération IDF bornée [0.5, 2] (mot rare ≫ mot fréquent)
+    const idfNorm = opts?.idfFor
+      ? Math.min(2, Math.max(0.5, (opts.idfFor(kw) ?? opts.avgIdf ?? 1) / (opts.avgIdf ?? 1)))
+      : 1;
+    const factor = (primarySet.has(kw) ? 1 : 0.75) * idfNorm;
     let matched = false;
     const nameIdx = nameTokenList.indexOf(kw);
     if (nameIdx >= 0) {
       score += (nameIdx <= 2 ? 15 : nameIdx <= 5 ? 11 : 7) * factor;
       matched = true;
     } else if (kw.length >= 4 && nameTokenList.some((t) => t.startsWith(kw))) {
+      score += 7 * factor;
+      matched = true;
+    } else if (fuzzyTokenMatch(kw, nameTokenList)) {
       score += 7 * factor;
       matched = true;
     }
@@ -92,11 +137,17 @@ function calculateTextScore(
     } else if (kw.length >= 4 && [...categoryTokens].some((t) => t.startsWith(kw))) {
       score += 4 * factor;
       matched = true;
+    } else if (fuzzyTokenMatch(kw, categoryTokens)) {
+      score += 4 * factor;
+      matched = true;
     }
     if (descTokens.has(kw)) {
       score += 5 * factor;
       matched = true;
     } else if (kw.length >= 5 && [...descTokens].some((t) => t.startsWith(kw))) {
+      score += 2 * factor;
+      matched = true;
+    } else if (fuzzyTokenMatch(kw, descTokens)) {
       score += 2 * factor;
       matched = true;
     }
@@ -105,6 +156,27 @@ function calculateTextScore(
       for (const p of primaries) {
         if (p === kw || synonymCanonical(p) === canonical) matchedPrimaries.add(p);
       }
+    }
+  }
+
+  // Proximité : concepts primaires proches dans le nom (écart ≤ 2 jetons)
+  if (primaries.length > 1) {
+    const positions: number[] = [];
+    for (const p of primaries) {
+      let best = -1;
+      for (const variant of expandSynonymTokens([p])) {
+        const idx = nameTokenList.indexOf(variant);
+        if (idx >= 0 && (best < 0 || idx < best)) best = idx;
+      }
+      if (best >= 0) positions.push(best);
+    }
+    if (positions.length > 1) {
+      positions.sort((a, b) => a - b);
+      let minGap = Infinity;
+      for (let i = 1; i < positions.length; i++) {
+        minGap = Math.min(minGap, positions[i] - positions[i - 1]);
+      }
+      if (minGap <= 2) score += 15;
     }
   }
 
@@ -511,6 +583,23 @@ export const searchProductsNative = action({
 
     let scored: ScoredProduct[] = rawProducts.map(p => ({ ...p, _score: 0, _supplier: null }));
 
+    // P1 durcissement : IDF des mots-clés pour pondérer le scoring lexical
+    let kwIdfFor: ((kw: string) => number | undefined) | undefined = undefined;
+    let kwAvgIdf: number | undefined = undefined;
+    if (hasQuery) {
+      try {
+        const [idfEntries, meta] = await Promise.all([
+          ctx.runQuery(internal.embeddingBackfill._getIdfForTokens, { tokens: keywords }),
+          ctx.runQuery(internal.embeddingBackfill._getEmbeddingMeta, {}),
+        ]);
+        const m = new Map<string, number>(idfEntries.map((e) => [e.token, e.idf]));
+        kwIdfFor = (kw: string) => m.get(kw);
+        kwAvgIdf = meta?.avgIdf;
+      } catch (idfError) {
+        console.error("IDF fetch for lexical scoring failed:", idfError);
+      }
+    }
+
     // Apply text search and calculate scores (P1 : + boost vectoriel)
     if (hasQuery) {
       scored = scored.filter(p => {
@@ -519,7 +608,7 @@ export const searchProductsNative = action({
           description: p.description,
           keywords: p.keywords,
           category: p.category,
-        }, primaryKeywords);
+        }, primaryKeywords, { idfFor: kwIdfFor, avgIdf: kwAvgIdf });
         const vs = productVectorScores.get(String(p._id)) ?? 0;
         p._score = lexical + Math.max(0, vs - 0.15) * 25;
         return lexical > 0 || vs >= 0.45;
@@ -817,6 +906,23 @@ export const searchSuppliersNative = action({
 
     let scored: ScoredSupplier[] = rawSuppliers.map(s => ({ ...s, _score: 0 }));
 
+    // P1 durcissement : IDF des mots-clés pour pondérer le scoring lexical
+    let kwIdfFor: ((kw: string) => number | undefined) | undefined = undefined;
+    let kwAvgIdf: number | undefined = undefined;
+    if (hasQuery) {
+      try {
+        const [idfEntries, meta] = await Promise.all([
+          ctx.runQuery(internal.embeddingBackfill._getIdfForTokens, { tokens: keywords }),
+          ctx.runQuery(internal.embeddingBackfill._getEmbeddingMeta, {}),
+        ]);
+        const m = new Map<string, number>(idfEntries.map((e) => [e.token, e.idf]));
+        kwIdfFor = (kw: string) => m.get(kw);
+        kwAvgIdf = meta?.avgIdf;
+      } catch (idfError) {
+        console.error("IDF fetch for lexical scoring failed:", idfError);
+      }
+    }
+
     // Calculate relevance scores
     if (hasQuery) {
       scored = scored.filter(s => {
@@ -837,7 +943,10 @@ export const searchSuppliersNative = action({
         const matchedPrimaries = new Set<string>();
         for (const kw of keywords) {
           if (kw.length < 2) continue;
-          const factor = primaryKeywords.includes(kw) ? 1 : 0.75;
+          const idfNorm = kwIdfFor
+            ? Math.min(2, Math.max(0.5, (kwIdfFor(kw) ?? kwAvgIdf ?? 1) / (kwAvgIdf ?? 1)))
+            : 1;
+          const factor = (primaryKeywords.includes(kw) ? 1 : 0.75) * idfNorm;
           let matched = false;
           const nameIdx = nameTokenList.indexOf(kw);
           if (nameIdx >= 0) {
@@ -846,8 +955,12 @@ export const searchSuppliersNative = action({
           } else if (kw.length >= 4 && nameTokenList.some((t) => t.startsWith(kw))) {
             score += 7 * factor;
             matched = true;
+          } else if (fuzzyTokenMatch(kw, nameTokenList)) {
+            score += 7 * factor;
+            matched = true;
           }
           if (descTokens.has(kw)) { score += 8 * factor; matched = true; }
+          else if (fuzzyTokenMatch(kw, descTokens)) { score += 3 * factor; matched = true; }
           if (categoryTokens.has(kw)) { score += 12 * factor; matched = true; }
           else if (kw.length >= 4 && [...categoryTokens].some((t) => t.startsWith(kw))) { score += 4 * factor; matched = true; }
           if (cityTokens.has(kw)) { score += 10 * factor; matched = true; }
