@@ -64,6 +64,7 @@ export default defineSchema({
     expiryReminderSentAt: v.optional(v.string()), // Date ISO du dernier rappel d'expiration envoyé (idempotence du cron)
     embedding: v.optional(v.array(v.float64())), // Recherche vectorielle (embeddings.ts ; backfill via embeddingBackfill)
     searchText: v.optional(v.string()), // Doc de recherche dénormalisé (Muse Ember Phase 1 A)
+    matchBoost: v.optional(v.float64()), // Feedback devis→poids (respondToQuoteRequest) : multiplicateur appris [-0.3, +0.5]
   })
     .index("userId", ["userId"])
     .index("approved", ["approved"])
@@ -94,6 +95,9 @@ export default defineSchema({
     translations: v.optional(v.any()), // TEMPORARY: for migration cleanup only
     embedding: v.optional(v.array(v.float64())), // Recherche vectorielle (embeddings.ts ; backfill via embeddingBackfill)
     searchText: v.optional(v.string()), // Doc de recherche dénormalisé (Muse Ember Phase 1 A)
+    canonicalKey: v.optional(v.string()), // Taxonomie canonique (taxonomy.ts) : cluster de produits équivalents
+    supplierMatchScore: v.optional(v.float64()), // Score d'auto-attribution fournisseur (0-1)
+    supplierAssignedBy: v.optional(v.string()), // "auto-matching" | origine (traçabilité des attributions)
     created_at: v.string(),
     updated_at: v.string(),
   })
@@ -102,6 +106,7 @@ export default defineSchema({
     .index("category", ["category"])
     .index("isSearchable", ["isSearchable"])
     .index("status_category", ["status", "category"])
+    .index("canonicalKey", ["canonicalKey"])
     // P1 : index de recherche plein-texte (utilisé par searchNative en rappel fusionné au scan)
     .searchIndex("searchByName", { searchField: "name", filterFields: ["category", "status", "isSearchable"] })
     .searchIndex("searchAllProducts", { searchField: "searchText", filterFields: ["category", "status", "isSearchable"] })

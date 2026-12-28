@@ -8,7 +8,7 @@
 //   - le scoring de matching existant (calculateMatchScore, pur).
 // Remplissage par repli catégorie quand le vectoriel est absent/insuffisant.
 
-import { action, internalQuery } from "./_generated/server";
+import { action, internalQuery, internalMutation, internalAction } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -299,12 +299,200 @@ export const getSuppliersForProduct = action({
         if (!doc) return null;
         return {
           ...stripEmbedding(doc),
-          matchScore: r.score,
+          // Feedback devis→poids : le multiplicateur appris du fournisseur
+          // s'applique au score fusionné (borné [0,1]).
+          matchScore: Math.min(1, Math.max(0, r.score * (1 + ((doc as any).matchBoost ?? 0)))),
           matchConfidence: r.confidence,
         };
       })
       .filter((d) => d !== null);
 
     return { suppliers, total: scores.size };
+  },
+});
+
+// ==========================================
+// ASSIGNATION AUTOMATIQUE DES PRODUITS ORPHELINS
+// (supplierId = "unassigned", imports sans fournisseur source)
+// ==========================================
+
+export const _listUnassignedBatch = internalQuery({
+  args: { cursor: v.optional(v.string()), limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const res = await ctx.db
+      .query("products")
+      .withIndex("supplierId", (q) => q.eq("supplierId", "unassigned"))
+      .paginate({ cursor: args.cursor ?? null, numItems: Math.min(args.limit ?? 250, 500) });
+    return {
+      products: res.page.map((p) => ({ _id: p._id, name: p.name, category: p.category })),
+      nextCursor: res.continueCursor,
+      isDone: res.isDone,
+    };
+  },
+});
+
+export const _assignSupplierToProduct = internalMutation({
+  args: {
+    productId: v.id("products"),
+    supplierId: v.id("suppliers"),
+    score: v.float64(),
+  },
+  handler: async (ctx, args) => {
+    const p = await ctx.db.get(args.productId);
+    // Garde : ne jamais écraser une attribution humaine déportée entre-temps
+    if (!p || p.supplierId !== "unassigned") return { assigned: false };
+    await ctx.db.patch(args.productId, {
+      supplierId: args.supplierId,
+      supplierMatchScore: args.score,
+      supplierAssignedBy: "auto-matching",
+    });
+    return { assigned: true };
+  },
+});
+
+/**
+ * Assigne un fournisseur aux produits orphelins via le matching canonique
+ * (candidats + scoring catégorie + repli vectoriel plafonné).
+ * Dry-run par défaut : rien n'est écrit sans `dryRun:false` explicite.
+ * Seuil par défaut 0,55 : le repli vectoriel plafonné (≤0,5) ne peut pas
+ * assigner seul — il faut un vrai signal catégorie/candidat.
+ * Relançable par fenêtres (`limit`) : les produits assignés sortent de la requête.
+ */
+export const assignUnassignedProducts = internalAction({
+  args: {
+    dryRun: v.optional(v.boolean()),
+    minScore: v.optional(v.float64()),
+    limit: v.optional(v.number()),
+  },
+  handler: async (
+    ctx,
+    args
+  ): Promise<{
+    dryRun: boolean;
+    scanned: number;
+    assigned: number;
+    skipped: number;
+    minScore: number;
+    samples: { product: string; supplier: string; score: number; confidence: string }[];
+  }> => {
+    const dryRun = args.dryRun ?? true;
+    const minScore = args.minScore ?? 0.55;
+    const maxScan = Math.min(args.limit ?? 500, 2000);
+    let cursor: string | undefined = undefined;
+    let scanned = 0;
+    let assigned = 0;
+    let skipped = 0;
+    const samples: { product: string; supplier: string; score: number; confidence: string }[] = [];
+
+    outer: while (scanned < maxScan) {
+      const batch = await ctx.runQuery(internal.recommendations._listUnassignedBatch, {
+        cursor,
+        limit: 250,
+      });
+      for (let i = 0; i < batch.products.length; i += 10) {
+        const chunk = batch.products.slice(i, i + 10);
+        const results = await Promise.all(
+          chunk.map(async (p: any) => {
+            try {
+              const rel = await ctx.runAction(internal.recommendations.getSuppliersForProduct, {
+                productId: p._id,
+                limit: 1,
+              });
+              return { p, best: (rel.suppliers as any[])[0] ?? null };
+            } catch (scoreError) {
+              console.error("assign scoring failed for product", p._id, scoreError);
+              return { p, best: null };
+            }
+          })
+        );
+        for (const { p, best } of results) {
+          scanned++;
+          // Garde qualité : catégorie exacte exigée, sauf score très fort
+          // (candidat pré-validé) — évite les attributions hors-trade à 0,68.
+          const categoryOk =
+            !p.category || !best?.category || best.category === p.category || best.matchScore >= 0.75;
+          if (best && best.matchScore >= minScore && categoryOk) {
+            assigned++;
+            if (samples.length < 8) {
+              samples.push({
+                product: String(p.name || "").slice(0, 45),
+                supplier: String(best.business_name || "").slice(0, 35),
+                score: best.matchScore,
+                confidence: best.matchConfidence,
+              });
+            }
+            if (!dryRun) {
+              await ctx.runMutation(internal.recommendations._assignSupplierToProduct, {
+                productId: p._id,
+                supplierId: best._id,
+                score: best.matchScore,
+              });
+            }
+          } else {
+            skipped++;
+          }
+          if (scanned >= maxScan) break outer;
+        }
+      }
+      if (batch.isDone) break;
+      cursor = batch.nextCursor;
+    }
+
+    return { dryRun, scanned, assigned, skipped, minScore, samples };
+  },
+});
+
+export const _listAutoAssignedBatch = internalQuery({
+  args: { cursor: v.optional(v.string()), limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const res = await ctx.db
+      .query("products")
+      .filter((q) => q.eq(q.field("supplierAssignedBy"), "auto-matching"))
+      .paginate({ cursor: args.cursor ?? null, numItems: Math.min(args.limit ?? 250, 500) });
+    return {
+      ids: res.page.map((p) => p._id),
+      nextCursor: res.continueCursor,
+      isDone: res.isDone,
+    };
+  },
+});
+
+export const _revertProductSupplier = internalMutation({
+  args: { productId: v.id("products") },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.productId, {
+      supplierId: "unassigned",
+      supplierMatchScore: undefined,
+      supplierAssignedBy: undefined,
+    });
+    return { reverted: true };
+  },
+});
+
+/** Rollback des attributions automatiques (filet de sécurité post-déploiement). */
+export const revertAutoAssignments = internalAction({
+  args: { dryRun: v.optional(v.boolean()) },
+  handler: async (ctx, args): Promise<{ dryRun: boolean; scanned: number; reverted: number }> => {
+    const dryRun = args.dryRun ?? true;
+    let cursor: string | undefined = undefined;
+    let scanned = 0;
+    let reverted = 0;
+    for (let round = 0; round < 60; round++) {
+      const batch = await ctx.runQuery(internal.recommendations._listAutoAssignedBatch, { cursor });
+      scanned += batch.ids.length;
+      if (!dryRun) {
+        for (const id of batch.ids) {
+          await ctx.runMutation(internal.recommendations._revertProductSupplier, { productId: id });
+          reverted++;
+        }
+      } else {
+        reverted += batch.ids.length;
+      }
+      if (batch.isDone) break;
+      cursor = batch.nextCursor;
+      // En mode réel, la liste se vide au fur et à mesure : repager depuis le début
+      if (!dryRun) cursor = undefined;
+    }
+    return { dryRun, scanned, reverted };
   },
 });

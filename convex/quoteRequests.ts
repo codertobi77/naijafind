@@ -304,6 +304,17 @@ export const respondToQuoteRequest = mutation({
       });
     }
 
+    // Feedback devis→poids (Phase 2 Muse Ember) : la réponse du fournisseur
+    // ajuste son multiplicateur de matching pour les demandes futures.
+    try {
+      const step = args.response.status === "responded" ? 0.03 : -0.015;
+      const current = (supplier as any).matchBoost ?? 0;
+      const next = Math.min(0.5, Math.max(-0.3, Math.round(((current as number) + step) * 1000) / 1000));
+      await ctx.db.patch(supplier._id, { matchBoost: next });
+    } catch (feedbackError) {
+      console.error("Feedback matchBoost échoué:", feedbackError);
+    }
+
     return { success: true };
   },
 });

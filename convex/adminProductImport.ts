@@ -1,6 +1,8 @@
 import { internalMutation, internalQuery, internalAction, mutation, query, action } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
+import { embedProduct, productSearchText } from "./embeddings";
+import { canonicalKeyForProduct } from "./taxonomy";
 import type { Id } from "./_generated/dataModel";
 
 // Type for product import job ID
@@ -97,6 +99,10 @@ async function importSingleProductInternal(
       description: args.description,
       images: args.images,
       isSearchable: true, // Automatically make active products searchable
+      // Recherche : embedding lexical (sans IDF en bulk — repondéré par le backfill), doc dénormalisé, clé canonique
+      embedding: embedProduct({ name: args.name, description: args.description, category: categoryName }),
+      searchText: productSearchText({ name: args.name, description: args.description, category: categoryName }),
+      canonicalKey: canonicalKeyForProduct({ name: args.name }),
       created_at: now,
       updated_at: now,
     };

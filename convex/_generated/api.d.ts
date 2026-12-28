@@ -54,6 +54,7 @@ import type * as supplierFlow from "../supplierFlow.js";
 import type * as supplierSearches from "../supplierSearches.js";
 import type * as suppliers from "../suppliers.js";
 import type * as suppliersInternal from "../suppliersInternal.js";
+import type * as taxonomy from "../taxonomy.js";
 import type * as translation from "../translation.js";
 import type * as users from "../users.js";
 import type * as verification from "../verification.js";
@@ -111,6 +112,7 @@ declare const fullApi: ApiFromModules<{
   supplierSearches: typeof supplierSearches;
   suppliers: typeof suppliers;
   suppliersInternal: typeof suppliersInternal;
+  taxonomy: typeof taxonomy;
   translation: typeof translation;
   users: typeof users;
   verification: typeof verification;

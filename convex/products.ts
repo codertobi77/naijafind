@@ -4,6 +4,7 @@ import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { embedProductWithCorpusIdf } from "./embeddingBackfill";
 import { productSearchText } from "./embeddings";
+import { canonicalKeyForProduct } from "./taxonomy";
 
 export const listProducts = query({
   args: {},
@@ -72,6 +73,7 @@ export const createProduct = mutation({
       isSearchable: true, // Automatically make active products searchable
       embedding: await embedProductWithCorpusIdf(ctx, args),
       searchText: productSearchText(args),
+      canonicalKey: canonicalKeyForProduct(args),
       created_at: now,
       updated_at: now,
     });
@@ -132,6 +134,10 @@ export const updateProduct = mutation({
         shortDescription: prod.shortDescription,
         keywords: prod.keywords,
         category: args.category !== undefined ? args.category : prod.category,
+      }),
+      canonicalKey: canonicalKeyForProduct({
+        name: args.name ?? prod.name,
+        keywords: prod.keywords,
       }),
       images: args.images !== undefined ? args.images : prod.images,
       updated_at: new Date().toISOString(),

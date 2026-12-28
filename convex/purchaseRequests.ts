@@ -895,8 +895,6 @@ export const _findMatchingSuppliers = internalQuery({
         const catTokens = new Set(normalizeSearchText(supplier.category || "").split(" "));
         const nameTokens = new Set(normalizeSearchText(supplier.business_name || "").split(" "));
         const descTokens = new Set(normalizeSearchText(supplier.description || "").split(" "));
-        const cityTokens = new Set(normalizeSearchText(supplier.city || "").split(" "));
-        const stateTokens = new Set(normalizeSearchText(supplier.state || "").split(" "));
         const matchedPrimaries = new Set<string>();
 
         for (const kw of keywords) {
@@ -926,6 +924,8 @@ export const _findMatchingSuppliers = internalQuery({
         if (supplier.rating) score += Math.round(supplier.rating * 4);
         const reviews = Number(supplier.reviews_count ?? 0);
         if (reviews > 0) score += Math.min(10, Math.round(reviews / 10));
+        // Feedback devis→poids : multiplicateur appris (borné [-0.3, +0.5])
+        score *= 1 + ((supplier as any).matchBoost ?? 0);
 
         const { embedding: _emb, searchText: _st, ...doc } = supplier;
         return { ...doc, matchScore: Math.round(score * 10) / 10, matchDetails: details };
