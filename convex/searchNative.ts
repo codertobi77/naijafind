@@ -1,16 +1,16 @@
 import { action, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { embedQuery, expandSynonymTokens, normalizeSearchText, tokenizeWords } from "./embeddings";
+import { embedQuery, expandSynonymTokens, normalizeSearchText, synonymCanonical, tokenizeWords } from "./embeddings";
 
 // ==========================================
 // NATIVE SEARCH SYSTEM - NO TYPESENSE
 // ==========================================
 
 /**
- * Extract keywords from search query for better matching
+ * Mots primaires de la requête (normalisés, stopwords retirés) — avant expansion synonymes.
  */
-function extractSearchKeywords(query: string): string[] {
+function extractPrimaryKeywords(query: string): string[] {
   if (!query) return [];
   const STOP_WORDS = new Set([
     "a","an","the","and","or","of","for","to","in","on","at","by","with",
@@ -19,11 +19,16 @@ function extractSearchKeywords(query: string): string[] {
   // P1 : normalisation sans accents (FR/EN) — « téléphone » = « telephone »
   const normalized = normalizeSearchText(query);
   const tokens = normalized.split(/\s+/);
-  const keywords = tokens.filter(
+  return tokens.filter(
     (t) => t.length > 1 && !STOP_WORDS.has(t) && !/^\d+$/.test(t)
   );
-  // P1 : expansion synonymes FR/EN (le scoring compare des jetons entiers)
-  return [...new Set(expandSynonymTokens(keywords))].slice(0, 24);
+}
+
+/**
+ * Extract keywords from search query for better matching (synonymes expansés)
+ */
+function extractSearchKeywords(query: string): string[] {
+  return [...new Set(expandSynonymTokens(extractPrimaryKeywords(query)))].slice(0, 24);
 }
 
 /**
@@ -32,38 +37,79 @@ function extractSearchKeywords(query: string): string[] {
 function calculateTextScore(
   query: string,
   keywords: string[],
-  fields: { name?: string; description?: string; keywords?: string[]; category?: string }
+  fields: { name?: string; description?: string; keywords?: string[]; category?: string },
+  primaryKeywords?: string[]
 ): number {
   // P1 (durcissement) : scoring sur jetons entiers — l'ancien
   // `includes()` + préfixe 3 lettres promouvait « Money » pour « montre »
   // et « wardrobe » pour « robe ». Correspondance exacte = points pleins,
   // préfixe de jeton (mots ≥ 4) = points réduits, substring seul = 0.
+  // Raffinement 2026-12-28 : position du jeton dans le nom (début ≫ fin —
+  // « Laptop Stand » devant « ...For PC Laptop »), synonymes à 75 %,
+  // couverture des mots primaires pour les requêtes multi-concepts
+  // (« robe femme » ne doit pas être dominé par un seul concept matché),
+  // bonus partiel réservé aux requêtes multi-mots (« robe » ≠ « Robert »).
   let score = 0;
   const fullQuery = normalizeSearchText(query);
   const name = normalizeSearchText(fields.name || "");
-  const nameTokens = new Set(name.split(" ").filter(Boolean));
+  const nameTokenList = name.split(" ").filter(Boolean);
   const descTokens = new Set(normalizeSearchText(fields.description || "").split(" ").filter(Boolean));
   const categoryTokens = new Set(normalizeSearchText(fields.category || "").split(" ").filter(Boolean));
   const fieldKeywordTokens = new Set(
     (fields.keywords || []).flatMap((k) => normalizeSearchText(k).split(" ").filter(Boolean))
   );
+  const primaries =
+    primaryKeywords && primaryKeywords.length > 0 ? primaryKeywords : keywords;
+  const primarySet = new Set(primaries);
 
   // Phrase exacte dans le nom (bornes de mots) = plus fort signal
   if (fullQuery && ` ${name} `.includes(` ${fullQuery} `)) {
     score += 50;
-  } else if (fullQuery && name.includes(fullQuery)) {
+  } else if (fullQuery && primaries.length > 1 && name.includes(fullQuery)) {
     score += 25;
   }
 
+  const matchedPrimaries = new Set<string>();
   for (const kw of keywords) {
     if (kw.length < 2) continue;
-    if (nameTokens.has(kw)) score += 15;
-    else if (kw.length >= 4 && [...nameTokens].some((t) => t.startsWith(kw))) score += 7;
-    if (fieldKeywordTokens.has(kw)) score += 12;
-    if (categoryTokens.has(kw)) score += 10;
-    else if (kw.length >= 4 && [...categoryTokens].some((t) => t.startsWith(kw))) score += 4;
-    if (descTokens.has(kw)) score += 5;
-    else if (kw.length >= 5 && [...descTokens].some((t) => t.startsWith(kw))) score += 2;
+    const factor = primarySet.has(kw) ? 1 : 0.75;
+    let matched = false;
+    const nameIdx = nameTokenList.indexOf(kw);
+    if (nameIdx >= 0) {
+      score += (nameIdx <= 2 ? 15 : nameIdx <= 5 ? 11 : 7) * factor;
+      matched = true;
+    } else if (kw.length >= 4 && nameTokenList.some((t) => t.startsWith(kw))) {
+      score += 7 * factor;
+      matched = true;
+    }
+    if (fieldKeywordTokens.has(kw)) {
+      score += 12 * factor;
+      matched = true;
+    }
+    if (categoryTokens.has(kw)) {
+      score += 10 * factor;
+      matched = true;
+    } else if (kw.length >= 4 && [...categoryTokens].some((t) => t.startsWith(kw))) {
+      score += 4 * factor;
+      matched = true;
+    }
+    if (descTokens.has(kw)) {
+      score += 5 * factor;
+      matched = true;
+    } else if (kw.length >= 5 && [...descTokens].some((t) => t.startsWith(kw))) {
+      score += 2 * factor;
+      matched = true;
+    }
+    if (matched) {
+      const canonical = synonymCanonical(kw) ?? kw;
+      for (const p of primaries) {
+        if (p === kw || synonymCanonical(p) === canonical) matchedPrimaries.add(p);
+      }
+    }
+  }
+
+  if (primaries.length > 1) {
+    score *= 0.35 + 0.65 * (matchedPrimaries.size / primaries.length);
   }
 
   return score;
@@ -95,7 +141,7 @@ async function embedQueryWithIdf(ctx: any, text: string): Promise<number[]> {
     ctx.runQuery(internal.embeddingBackfill._getIdfForTokens, { tokens }),
     ctx.runQuery(internal.embeddingBackfill._getEmbeddingMeta, {}),
   ]);
-  const idfMap = new Map(idfEntries.map((e) => [e.token, e.idf]));
+  const idfMap = new Map<string, number>(idfEntries.map((e) => [e.token, e.idf]));
   return embedQuery(text, {
     idfForToken: (t: string) => idfMap.get(t),
     defaultIdf: meta?.avgIdf,
@@ -281,6 +327,7 @@ export const searchProductsNative = action({
     const sortBy = args.sortBy || "relevance";
     const searchQuery = args.q?.trim() || "";
     const keywords = extractSearchKeywords(searchQuery);
+    const primaryKeywords = extractPrimaryKeywords(searchQuery);
     const hasQuery = searchQuery.length > 0;
 
     // Fetch products in batches (P1 : boucle par curseur, avant un seul
@@ -373,7 +420,7 @@ export const searchProductsNative = action({
           description: p.description,
           keywords: p.keywords,
           category: p.category,
-        });
+        }, primaryKeywords);
         const vs = productVectorScores.get(String(p._id)) ?? 0;
         p._score = lexical + Math.max(0, vs - 0.15) * 25;
         return lexical > 0 || vs >= 0.45;
@@ -574,6 +621,7 @@ export const searchSuppliersNative = action({
     const sortBy = args.sortBy || "relevance";
     const searchQuery = args.q?.trim() || "";
     const keywords = extractSearchKeywords(searchQuery);
+    const primaryKeywords = extractPrimaryKeywords(searchQuery);
     const hasQuery = searchQuery.length > 0;
 
     // Fetch suppliers (P1 : boucle par curseur, cf. _getProductsBatch)
@@ -672,25 +720,44 @@ export const searchSuppliersNative = action({
         let score = 0;
         const fullQuery = normalizeSearchText(searchQuery);
         const name = normalizeSearchText(s.business_name || "");
-        const nameTokens = new Set(name.split(" ").filter(Boolean));
+        const nameTokenList = name.split(" ").filter(Boolean);
         const descTokens = new Set(normalizeSearchText(s.description || "").split(" ").filter(Boolean));
         const categoryTokens = new Set(normalizeSearchText(s.category || "").split(" ").filter(Boolean));
         const cityTokens = new Set(normalizeSearchText(s.city || "").split(" ").filter(Boolean));
         const stateTokens = new Set(normalizeSearchText(s.state || "").split(" ").filter(Boolean));
 
-        // Phrase exacte dans le nom (bornes de mots), scoring par jetons entiers (P1)
+        // Phrase exacte dans le nom (bornes de mots) ; bonus partiel multi-mots
+        // uniquement (2026-12-28 : mono-mot « robe » ne doit pas matcher « Robert »)
         if (fullQuery && ` ${name} `.includes(` ${fullQuery} `)) score += 50;
-        else if (fullQuery && name.includes(fullQuery)) score += 25;
+        else if (fullQuery && primaryKeywords.length > 1 && name.includes(fullQuery)) score += 25;
 
+        const matchedPrimaries = new Set<string>();
         for (const kw of keywords) {
           if (kw.length < 2) continue;
-          if (nameTokens.has(kw)) score += 15;
-          else if (kw.length >= 4 && [...nameTokens].some((t) => t.startsWith(kw))) score += 7;
-          if (descTokens.has(kw)) score += 8;
-          if (categoryTokens.has(kw)) score += 12;
-          else if (kw.length >= 4 && [...categoryTokens].some((t) => t.startsWith(kw))) score += 4;
-          if (cityTokens.has(kw)) score += 10;
-          if (stateTokens.has(kw)) score += 5;
+          const factor = primaryKeywords.includes(kw) ? 1 : 0.75;
+          let matched = false;
+          const nameIdx = nameTokenList.indexOf(kw);
+          if (nameIdx >= 0) {
+            score += (nameIdx <= 2 ? 15 : nameIdx <= 5 ? 11 : 7) * factor;
+            matched = true;
+          } else if (kw.length >= 4 && nameTokenList.some((t) => t.startsWith(kw))) {
+            score += 7 * factor;
+            matched = true;
+          }
+          if (descTokens.has(kw)) { score += 8 * factor; matched = true; }
+          if (categoryTokens.has(kw)) { score += 12 * factor; matched = true; }
+          else if (kw.length >= 4 && [...categoryTokens].some((t) => t.startsWith(kw))) { score += 4 * factor; matched = true; }
+          if (cityTokens.has(kw)) { score += 10 * factor; matched = true; }
+          if (stateTokens.has(kw)) { score += 5 * factor; matched = true; }
+          if (matched) {
+            const canonical = synonymCanonical(kw) ?? kw;
+            for (const p of primaryKeywords) {
+              if (p === kw || synonymCanonical(p) === canonical) matchedPrimaries.add(p);
+            }
+          }
+        }
+        if (primaryKeywords.length > 1) {
+          score *= 0.35 + 0.65 * (matchedPrimaries.size / primaryKeywords.length);
         }
 
         const vs = supplierVectorScores.get(String(s._id)) ?? 0;

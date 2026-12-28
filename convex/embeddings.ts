@@ -82,6 +82,8 @@ const SYNONYM_GROUPS: string[][] = [
   ["lunettes", "glasses", "sunglasses"],
   ["sacoche", "pouch"],
   ["housse", "case", "coque"],
+  ["femme", "women", "woman", "ladies", "lady"],
+  ["homme", "men", "man", "mens"],
 ];
 
 const SYNONYM_CANONICAL = new Map<string, string>();
